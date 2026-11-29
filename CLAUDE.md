@@ -93,7 +93,7 @@ To build (in order)
 - [ ] Warn before saving a record with ~3,000+ scanned cartons (Firestore 1 MB per document ≈ 4,000 scans); suggest splitting
 - [ ] China access: Google/Firebase is blocked in mainland China — find a solution (e.g. a China-reachable host/proxy or a separate backend) before China goes live; put it on the 1 Dec review as a risk with a date
 - [ ] Set a Firebase budget alert (~$5) if the project ever moves to the pay-as-you-go plan. Storage answer for the review (25 Nov 2026): free Spark plan is enough (1 save per record, not per carton; ~100–300 MB/year)
-- [ ] Review pack for Tue 1 Dec 2026: what is built, gaps, risks (China network, quota, IT approval, languages), go-live date per country
+- [ ] Review pack for Tue 1 Dec 2026 — deck made 29 Nov (private artifact, 13 slides, go-live dates left as [date] for Ms Ly to agree) + Yohan's private study guide (artifact): what is built, gaps, risks (China network, quota, IT approval, languages), go-live date per country
 - [ ] Later: pallet QR (scan one pallet = all its cartons). (Chinese / French screens not needed — Ms Ly: English everywhere.)
 
 ## Later (designed for, not built)
