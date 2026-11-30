@@ -188,6 +188,8 @@ export function pickFromLines(lines) {
     const p = by.get(k) || { code: l.code, ref: l.ref || '', desc: l.desc || '', po: l.po || '', etd: l.etd || '', qty: 0, cartons: 0, ppc: num(l.ppc) || '' };
     p.qty = round(p.qty + num(l.qty), 3);
     p.cartons += split(l.qty, l.ppc).count;
+    if (l.po && !p.po.split(', ').includes(l.po)) p.po = p.po ? `${p.po}, ${l.po}` : l.po;
+    if (l.etd && (!p.etd || l.etd < p.etd)) p.etd = l.etd;
     if (p.ppc !== num(l.ppc)) p.ppc = '';
     by.set(k, p);
   }
@@ -433,7 +435,10 @@ const PL_COLS = [
   ['supplierCode', (k) => ['suppliercode', 'supliercode'].includes(k)],
   ['unit', (k) => ['unitcode', 'uom', 'unit', 'dvt', 'donvitinh'].includes(k)],
   ['date', (k) => ['stockindate', 'receivedate', 'receiveddate', 'dateofreceipt', 'ngaynhap'].includes(k)],
-  ['etd', (k) => ['etd', 'shipdate', 'shippingdate', 'deliverydate', 'ngaygiao'].includes(k)],
+  // Mer's delivery schedule: "ETD confirm before" and "Confirm ETD buyer" (the buyer's date wins).
+  ['etd', (k) => ['etd', 'shipdate', 'shippingdate', 'deliverydate', 'ngaygiao'].includes(k) || k.startsWith('etd')],
+  ['etdBuyer', (k) => k.includes('etd') && k.includes('confirm') && !k.startsWith('etd')],
+  ['delivered', (k) => ['deliveried', 'delivered', 'delivery', 'deliverystatus', 'status'].includes(k)],
   ['perPallet', (k) => ['boxespallet', 'boxpallet', 'ctnspallet', 'cartonspallet', 'ctnpallet'].includes(k)],
   ['pallet', (k) => ['palletno', 'palletnumber', 'palletnos'].includes(k)],
 ];
@@ -499,6 +504,7 @@ export function packingListLines(rows, { firstLn = 1 } = {}) {
   const warnings = [];
   const suppliers = new Set(), dates = new Set();
   let noQty = 0;
+  const doneRows = [];
   let ln = firstLn;
   for (let r = start; r < rows.length; r++) {
     const row = rows[r] || [];
@@ -513,6 +519,8 @@ export function packingListLines(rows, { firstLn = 1 } = {}) {
     // A stock-in sheet with pcs/carton but the received quantity still empty: count it as one full carton.
     if (!qty && !uoms && ppc > 0) { qty = ppc; noQty++; }
     if (!(qty > 0)) continue;
+    // Mer's schedule marks lines already delivered ("Completed"): nothing left to pick for them.
+    if (/^(completed?|done|delivered|shipped)$/.test(norm(get('delivered')))) { doneRows.push(code); continue; }
     const sup = txt(get('supplierName')) || txt(get('supplierCode'));
     if (sup) suppliers.add(sup);
     const d = excelDate(get('date'));
@@ -525,9 +533,10 @@ export function packingListLines(rows, { firstLn = 1 } = {}) {
       ln: ln++, code, ref: txt(get('ref')), desc: col.desc === col.code ? '' : txt(get('desc')), unit: unitCode(get('unit')), qty, ppc: ppc || '', reqQty: '', wo: '', po: txt(get('po')),
       nw: n('nw'), gw: n('gw'), pnw: '', pgw: '', l: n('l') || dm.l, w: n('w') || dm.w, h: n('h') || dm.h, printDate: '', packDate: '', fsc: '', bundle: '',
       pallet: txt(get('pallet')), perPallet: n('perPallet'), location: txt(get('location')).toUpperCase(), entity: txt(get('entity')),
-      supplierCode: txt(get('supplierCode')), supplierName: txt(get('supplierName')), stockInDate: excelDate(get('date')), etd: excelDate(get('etd')), customer: txt(get('customer')),
+      supplierCode: txt(get('supplierCode')), supplierName: txt(get('supplierName')), stockInDate: excelDate(get('date')), etd: excelDate(get('etdBuyer')) || excelDate(get('etd')), customer: txt(get('customer')),
     });
   }
+  if (doneRows.length) warnings.push(tr(`${doneRows.length} ${doneRows.length === 1 ? 'line is' : 'lines are'} marked Completed (already delivered) and ${doneRows.length === 1 ? 'was' : 'were'} left out.`, `${doneRows.length} dòng đã ghi Completed (đã giao) nên không đưa vào.`));
   if (noQty) warnings.push(tr(`${noQty} rows have no quantity received — each was counted as 1 full carton. Please check.`, `${noQty} dòng chưa có số lượng nhận — mỗi dòng được tính là 1 thùng đủ. Vui lòng kiểm tra.`));
   if (!lines.length) warnings.push(tr('The header was found but no item rows with a quantity.', 'Đã thấy dòng tiêu đề nhưng không có dòng hàng nào có số lượng.'));
   return { lines, warnings, supplier: suppliers.size === 1 ? [...suppliers][0] : '', date: dates.size === 1 ? [...dates][0] : '' };

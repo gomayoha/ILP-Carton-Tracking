@@ -220,6 +220,12 @@
   const mer = packingListLines([['Information to ship by excel'], ['PO REF.', 'COMPONENT CODE', 'INTERNAL REF.', 'Balance', 'ETD', 'Place ship'], ['IDE0000001', 'CUST-55', 'ILPTST00000055', 2615, 46351, 'Customer Y']]);
   eq('shipping request Excel (PO REF / COMPONENT CODE / INTERNAL REF / Balance / Place ship) becomes a pick list', mer.lines.map((l) => [l.code, l.ref, l.qty, l.po, l.customer]), [['ILPTST00000055', 'CUST-55', 2615, 'IDE0000001', 'Customer Y']]);
   eq('shipping request: ETD read and kept on the pick list', [mer.lines[0].etd, pickFromLines(mer.lines)[0].etd], ['2026-11-25', '2026-11-25']);
+  const sched = packingListLines([['PO DATE', 'SO number', 'PO REF.', 'COMPONENT CODE', 'INTERNAL REF.', 'Balance', 'ETD confirm before', 'Confirm ETD buyer', 'Place ship', 'Deliveried', 'Customer confirm'],
+    [46293, 'SO-1', 'IDE0000011', 'C-1', 'ILPTST00000061', 3102, 46350, 46360, 'Place A', 'completed', ''],
+    [46300, 'SO-2', 'IDE0000012', 'C-2', 'ILPTST00000062', 5203, 46346, 46360, 'Place B', 'In Production', 'OK'],
+    [46331, 'SO-3', 'IDE0000013', 'C-2', 'ILPTST00000062', 1013, 46346, '', 'Place B', 'In Production', '']]);
+  eq('Mer delivery schedule: Completed lines left out, buyer ETD first', [sched.lines.map((l) => [l.code, l.qty, l.etd]), sched.warnings.length], [[['ILPTST00000062', 5203, '2026-12-04'], ['ILPTST00000062', 1013, '2026-11-20']], 1]);
+  eq('same item on two POs: one pick row, both POs, earliest ETD', pickFromLines(sched.lines).map((p) => [p.qty, p.po, p.etd]), [[6216, 'IDE0000012, IDE0000013', '2026-11-20']]);
   const fifo = [
     { cid: 'a', code: 'X', qty: 100, wh: 'FR', loc: 'B.1.1', inDate: '2026-11-10' }, { cid: 'b', code: 'X', qty: 100, wh: 'FR', loc: 'B.1.1', inDate: '2026-11-10' },
     { cid: 'c', code: 'X', qty: 100, wh: 'FR', loc: 'A.2.1', inDate: '2026-10-01' }, { cid: 'd', code: 'X', qty: 100, wh: 'FR', loc: 'C.1.1', inDate: '2026-11-20' },
