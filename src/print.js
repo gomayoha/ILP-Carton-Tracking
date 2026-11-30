@@ -78,8 +78,10 @@ export function labelHTML(carton, rec, preset, opts = {}) {
       `<div class="lb-row big"><span class="lb-k">QUANTITY (SỐ LƯỢNG):</span><span class="lb-v">${esc(qtyOne)}${carton.isPartial ? ' <em>LẺ · PARTIAL</em>' : ''}</span></div>`,
       row('GROSS.W (KL TỔNG):', kg(carton.gw)),
       row('NET.W (KL TỊNH):', kg(carton.nw)),
-      inbound
-        ? `<div class="lb-row two"><span class="lb-k">DIM (cm):</span><span class="lb-v d">${esc(dimText(carton.l, carton.w, carton.h, 1, ' × '))}</span><span class="lb-k w">${carton.pallet || !carton.location ? 'PALLET:' : 'LOC:'}</span><span class="lb-v">${esc(carton.pallet || carton.location)}</span></div>`
+      // No pallet number on the sticker (Ms Ly, 30 Nov 2026: not needed); it stays in the record. Shelf only if known.
+      inbound && carton.location
+        ? `<div class="lb-row two"><span class="lb-k">DIM (cm):</span><span class="lb-v d">${esc(dimText(carton.l, carton.w, carton.h, 1, ' × '))}</span><span class="lb-k w">LOC:</span><span class="lb-v">${esc(carton.location)}</span></div>`
+        : inbound ? row('DIM (cm):', dimText(carton.l, carton.w, carton.h, 1, ' × '))
         : row('DIMENSION (KTT):', dimText(carton.l, carton.w, carton.h, 10, ' × ')),
       // TOTAL / ODD QUANTITY are on the slip, not the sticker (Ms Ly, Nov 2026): each sticker shows only its own carton.
     ].join('');
