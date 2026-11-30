@@ -248,6 +248,7 @@ export function pickListHTML(rec) {
       <td class="mono">${esc(r.code)}<small>${esc(r.ref)}</small></td>
       <td>${esc(r.desc)}${r.po ? `<small>PO ${esc(r.po)}</small>` : ''}</td>
       <td class="c">${fmtDate(r.inDate)}</td>
+      <td class="r">${fmtNum(r.onHand)}</td>
       <td class="c b">${r.cartons}</td>
       <td class="r b">${fmtNum(r.qty)}${r.open ? `<small>open 1 carton: take ${fmtNum(r.open)} pcs<br>mở 1 thùng: lấy ${fmtNum(r.open)}</small>` : ''}</td>
       <td class="tick"></td>
@@ -264,6 +265,7 @@ export function pickListHTML(rec) {
       ${meta('Customer · Khách hàng', [rec.customer, rec.shipTo].filter(Boolean).join(' — '))}
       ${meta('Pick from · Lấy tại kho', from.name)}
       ${meta('Request file · File yêu cầu', rec.pickFile)}
+      ${(() => { const e = [...new Set((rec.pick || []).map((p) => p.etd).filter(Boolean))]; return e.length ? meta('ETD', e.map(fmtDate).join(', ')) : ''; })()}
       ${meta('To pick · Cần lấy', `${totC} cartons · thùng · ${fmtNum(totQ)} pcs`)}
       ${done.length ? meta('Already scanned · Đã quét đủ', done.join(', ')) : ''}
     </div>
@@ -271,10 +273,10 @@ export function pickListHTML(rec) {
     <table class="doc-table">
       <thead><tr>
         <th class="c">#</th><th>Shelf<small>Vị trí kệ</small></th><th>Item code<small>Mã hàng · customer ref</small></th><th>Description<small>Tên hàng</small></th>
-        <th class="c">Received<small>Ngày nhập</small></th><th class="c">Cartons<small>Số thùng</small></th><th class="r">Quantity<small>Số lượng</small></th><th class="c">✓</th>
+        <th class="c">Received<small>Ngày nhập</small></th><th class="r">In stock<small>Tồn kho</small></th><th class="c">Cartons<small>Số thùng</small></th><th class="r">Quantity<small>Số lượng</small></th><th class="c">✓</th>
       </tr></thead>
-      <tbody>${body || '<tr><td colspan="8" class="c">Nothing left to pick · Không còn hàng cần lấy</td></tr>'}</tbody>
-      <tfoot><tr><td colspan="5" class="r">Total · Tổng</td><td class="c">${totC}</td><td class="r">${fmtNum(totQ)}</td><td></td></tr></tfoot>
+      <tbody>${body || '<tr><td colspan="9" class="c">Nothing left to pick · Không còn hàng cần lấy</td></tr>'}</tbody>
+      <tfoot><tr><td colspan="6" class="r">Total · Tổng</td><td class="c">${totC}</td><td class="r">${fmtNum(totQ)}</td><td></td></tr></tfoot>
     </table>
     ${short.length ? `<h3 class="pick-short">Not enough stock · Không đủ tồn kho</h3>
     <table class="doc-table"><thead><tr><th>Item code<small>Mã hàng</small></th><th>Description<small>Tên hàng</small></th><th class="r">Still to pick<small>Cần lấy</small></th><th class="r">In stock<small>Tồn kho</small></th><th class="r">Short<small>Thiếu</small></th></tr></thead><tbody>${shortRows}</tbody></table>` : ''}

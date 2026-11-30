@@ -219,6 +219,7 @@
   // Ms Ly's process sheet (26 Nov 2026)
   const mer = packingListLines([['Information to ship by excel'], ['PO REF.', 'COMPONENT CODE', 'INTERNAL REF.', 'Balance', 'ETD', 'Place ship'], ['IDE0000001', 'CUST-55', 'ILPTST00000055', 2615, 46351, 'Customer Y']]);
   eq('shipping request Excel (PO REF / COMPONENT CODE / INTERNAL REF / Balance / Place ship) becomes a pick list', mer.lines.map((l) => [l.code, l.ref, l.qty, l.po, l.customer]), [['ILPTST00000055', 'CUST-55', 2615, 'IDE0000001', 'Customer Y']]);
+  eq('shipping request: ETD read and kept on the pick list', [mer.lines[0].etd, pickFromLines(mer.lines)[0].etd], ['2026-11-25', '2026-11-25']);
   const fifo = [
     { cid: 'a', code: 'X', qty: 100, wh: 'FR', loc: 'B.1.1', inDate: '2026-11-10' }, { cid: 'b', code: 'X', qty: 100, wh: 'FR', loc: 'B.1.1', inDate: '2026-11-10' },
     { cid: 'c', code: 'X', qty: 100, wh: 'FR', loc: 'A.2.1', inDate: '2026-10-01' }, { cid: 'd', code: 'X', qty: 100, wh: 'FR', loc: 'C.1.1', inDate: '2026-11-20' },
@@ -227,7 +228,7 @@
   eq('pick suggestion: stock on hand and oldest locations first', [sg.onHand, sg.enough, sg.from.map((g) => [g.loc, g.cartons])], [400, true, [['A.2.1', 1], ['B.1.1', 2]]]);
   eq('pick suggestion: not enough stock', pickSuggest(fifo, 'FR', 'X', 500).enough, false);
   const plan = pickPlan({ fromWh: 'FR', pick: [{ code: 'X', ref: 'RX', qty: 250, cartons: 3 }, { code: 'Y', qty: 50 }], scans: [] }, fifo);
-  eq('pick plan: oldest first, by shelf, last carton opened', plan.rows.map((r) => [r.loc, r.code, r.cartons, r.qty, r.open]), [['A.2.1', 'X', 1, 100, 0], ['B.1.1', 'X', 2, 150, 50]]);
+  eq('pick plan: oldest first, by shelf, last carton opened, stock on hand', plan.rows.map((r) => [r.loc, r.code, r.cartons, r.qty, r.open, r.onHand]), [['A.2.1', 'X', 1, 100, 0, 400], ['B.1.1', 'X', 2, 150, 50, 400]]);
   eq('pick plan: item without stock is listed as short', plan.short.map((r) => [r.code, r.missing]), [['Y', 50]]);
   eq('pick plan: what is already scanned is not picked again', pickPlan({ fromWh: 'FR', pick: [{ code: 'X', qty: 250 }], scans: [{ code: 'X', qty: 200 }] }, fifo).rows.map((r) => [r.loc, r.qty]), [['A.2.1', 50]]);
   eq('shipment can be saved with only a pick list', validate({ type: 'shipment', docNo: 'IDE1', date: '2026-11-30', customer: 'C', lines: [], scans: [], pick: [{ code: 'X', qty: 1 }] }), []);

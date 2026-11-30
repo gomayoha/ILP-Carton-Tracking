@@ -267,7 +267,8 @@ function PickList({ rec, setRec }) {
         const scanPo = {};
         for (const p of pick) if (p.po) scanPo[p.code] = p.po;
         const customers = [...new Set(res.lines.map((l) => l.customer).filter(Boolean))];
-        setRec((r) => ({ ...r, pick, pickFile: file.name, scanPo: { ...scanPo, ...(r.scanPo || {}) }, customer: r.customer || (customers.length === 1 ? customers[0] : '') }));
+        const etds = [...new Set(res.lines.map((l) => l.etd).filter(Boolean))];
+        setRec((r) => ({ ...r, pick, pickFile: file.name, scanPo: { ...scanPo, ...(r.scanPo || {}) }, customer: r.customer || (customers.length === 1 ? customers[0] : ''), ...(etds.length === 1 ? { shipDate: etds[0] } : {}) }));
         const ctn = pick.reduce((a, p) => a + p.cartons, 0), q = pick.reduce((a, p) => a + p.qty, 0);
         setMsg({ text: tr(`${file.name}: ${pick.length} ${pick.length === 1 ? 'item' : 'items'} · ${ctn ? `${ctn} cartons` : `quantity ${fmtNum(q)}`} to pick.`, `${file.name}: ${pick.length} mã hàng · cần lấy ${ctn ? `${ctn} thùng` : `số lượng ${fmtNum(q)}`}.`), warn: res.warnings.join(' ') });
       }

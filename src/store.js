@@ -23,6 +23,8 @@ export const GROUP_WAREHOUSES = [
   { code: 'PACK', name: 'Pack / Trading warehouse (Vietnam)', vi: 'Kho Pack / Trading (Việt Nam)', short: 'pack', layout: 'trading', country: 'Vietnam' },
   { code: 'FR', name: 'France warehouse (Idea L Pack B.V.)', vi: 'Kho Pháp (Idea L Pack B.V.)', short: 'france', layout: 'trading', country: 'France' },
   { code: 'CN', name: 'China warehouse (Idea L Pack CN)', vi: 'Kho Trung Quốc (Idea L Pack CN)', short: 'china', layout: 'trading', country: 'China' },
+  { code: 'EX', name: 'Idea L Pack EX warehouse', vi: 'Kho Idea L Pack EX', short: 'ex', layout: 'trading', country: 'China' },
+  { code: 'HK', name: 'Hong Kong warehouse (Idea L Pack HK)', vi: 'Kho Hồng Kông (Idea L Pack HK)', short: 'hk', layout: 'trading', country: 'China' },
   { code: 'AE', name: 'UAE warehouse (Idea L Pack MENA)', vi: 'Kho UAE (Idea L Pack MENA)', short: 'uae', layout: 'trading', country: 'UAE' },
 ];
 
@@ -34,7 +36,8 @@ export function withGroupWarehouses(list) {
 }
 
 export const DEFAULT_SETTINGS = {
-  // Every warehouse of the group (MD, 23 Nov 2026: China, Vietnam, France, UAE). Codes are stored on
+  // Every warehouse of the group (MD, 23 Nov 2026: China, Vietnam, France, UAE; Ms Ly's sheet lists
+  // CN, EX and HK as separate warehouses, one person responsible). Codes are stored on
   // records, so never change a code once used; add a new one instead.
   warehouses: GROUP_WAREHOUSES,
   defaults: {

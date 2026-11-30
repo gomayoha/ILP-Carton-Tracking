@@ -185,7 +185,7 @@ export function pickFromLines(lines) {
   const by = new Map();
   for (const l of lines) {
     const k = l.code;
-    const p = by.get(k) || { code: l.code, ref: l.ref || '', desc: l.desc || '', po: l.po || '', qty: 0, cartons: 0, ppc: num(l.ppc) || '' };
+    const p = by.get(k) || { code: l.code, ref: l.ref || '', desc: l.desc || '', po: l.po || '', etd: l.etd || '', qty: 0, cartons: 0, ppc: num(l.ppc) || '' };
     p.qty = round(p.qty + num(l.qty), 3);
     p.cartons += split(l.qty, l.ppc).count;
     if (p.ppc !== num(l.ppc)) p.ppc = '';
@@ -433,6 +433,7 @@ const PL_COLS = [
   ['supplierCode', (k) => ['suppliercode', 'supliercode'].includes(k)],
   ['unit', (k) => ['unitcode', 'uom', 'unit', 'dvt', 'donvitinh'].includes(k)],
   ['date', (k) => ['stockindate', 'receivedate', 'receiveddate', 'dateofreceipt', 'ngaynhap'].includes(k)],
+  ['etd', (k) => ['etd', 'shipdate', 'shippingdate', 'deliverydate', 'ngaygiao'].includes(k)],
   ['perPallet', (k) => ['boxespallet', 'boxpallet', 'ctnspallet', 'cartonspallet', 'ctnpallet'].includes(k)],
   ['pallet', (k) => ['palletno', 'palletnumber', 'palletnos'].includes(k)],
 ];
@@ -524,7 +525,7 @@ export function packingListLines(rows, { firstLn = 1 } = {}) {
       ln: ln++, code, ref: txt(get('ref')), desc: col.desc === col.code ? '' : txt(get('desc')), unit: unitCode(get('unit')), qty, ppc: ppc || '', reqQty: '', wo: '', po: txt(get('po')),
       nw: n('nw'), gw: n('gw'), pnw: '', pgw: '', l: n('l') || dm.l, w: n('w') || dm.w, h: n('h') || dm.h, printDate: '', packDate: '', fsc: '', bundle: '',
       pallet: txt(get('pallet')), perPallet: n('perPallet'), location: txt(get('location')).toUpperCase(), entity: txt(get('entity')),
-      supplierCode: txt(get('supplierCode')), supplierName: txt(get('supplierName')), stockInDate: excelDate(get('date')), customer: txt(get('customer')),
+      supplierCode: txt(get('supplierCode')), supplierName: txt(get('supplierName')), stockInDate: excelDate(get('date')), etd: excelDate(get('etd')), customer: txt(get('customer')),
     });
   }
   if (noQty) warnings.push(tr(`${noQty} rows have no quantity received — each was counted as 1 full carton. Please check.`, `${noQty} dòng chưa có số lượng nhận — mỗi dòng được tính là 1 thùng đủ. Vui lòng kiểm tra.`));
@@ -781,7 +782,7 @@ export function pickPlan(rec, stock) {
     for (const c of mine) {
       if (left <= 0) break;
       const take = Math.min(num(c.qty), left);
-      const g = byLoc.get(c.loc) || { loc: c.loc, code: p.code, ref: p.ref || '', desc: p.desc || '', po: p.po || '', inDate: c.inDate || c.date || '', cartons: 0, qty: 0, open: 0, cids: [] };
+      const g = byLoc.get(c.loc) || { onHand, loc: c.loc, code: p.code, ref: p.ref || '', desc: p.desc || '', po: p.po || '', inDate: c.inDate || c.date || '', cartons: 0, qty: 0, open: 0, cids: [] };
       g.cartons += 1; g.qty = round(g.qty + take, 3); g.cids.push(c.cid);
       if (take < num(c.qty)) g.open = take;
       byLoc.set(c.loc, g);

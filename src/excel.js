@@ -338,15 +338,15 @@ export async function downloadPickList(rec, plan, whName) {
     ['IDEA L PACK — PICK LIST'],
     ['Shipment', rec.docNo, '', 'Date', fmtDate(rec.shipDate || rec.date)],
     ['Customer', [rec.customer, rec.shipTo].filter(Boolean).join(' — '), '', 'Pick from', whName || rec.fromWh || ''],
-    ['Request file', rec.pickFile || ''],
+    ['Request file', rec.pickFile || '', '', 'ETD', [...new Set((rec.pick || []).map((p) => p.etd).filter(Boolean))].map(fmtDate).join(', ')],
     [],
-    ['#', 'Shelf', 'Internal code', 'Customer ref', 'Description', 'PO', 'Received', 'Cartons', 'Quantity', 'Open carton: take pcs', 'Picked (✓)', 'Note'],
+    ['#', 'Shelf', 'Internal code', 'Customer ref', 'Description', 'PO', 'Received', 'In stock', 'Cartons', 'Quantity', 'Open carton: take pcs', 'Picked (✓)', 'Note'],
   ];
-  const body = plan.rows.map((r, i) => [i + 1, r.loc ? locLabel(r.loc) : 'no location', r.code, r.ref || '', r.desc || '', r.po || '', r.inDate ? fmtDate(r.inDate) : '', r.cartons, r.qty, r.open || '', '', '']);
-  const tot = [['', '', '', '', 'TOTAL', '', '', plan.rows.reduce((a, r) => a + r.cartons, 0), plan.rows.reduce((a, r) => a + num(r.qty), 0), '', '', '']];
+  const body = plan.rows.map((r, i) => [i + 1, r.loc ? locLabel(r.loc) : 'no location', r.code, r.ref || '', r.desc || '', r.po || '', r.inDate ? fmtDate(r.inDate) : '', r.onHand, r.cartons, r.qty, r.open || '', '', '']);
+  const tot = [['', '', '', '', 'TOTAL', '', '', '', plan.rows.reduce((a, r) => a + r.cartons, 0), plan.rows.reduce((a, r) => a + num(r.qty), 0), '', '', '']];
   const shortPart = plan.short.length ? [[], ['NOT ENOUGH STOCK'], ['Internal code', 'Customer ref', 'Description', 'Still to pick', 'In stock', 'Short'], ...plan.short.map((r) => [r.code, r.ref || '', r.desc || '', r.need, r.onHand, r.missing])] : [];
   const ws = X.utils.aoa_to_sheet([...head, ...body, ...tot, ...shortPart]);
-  ws['!cols'] = [5, 11, 17, 14, 28, 14, 11, 8, 10, 12, 10, 18].map((w) => ({ wch: w }));
+  ws['!cols'] = [5, 11, 17, 14, 28, 14, 11, 9, 8, 10, 12, 10, 18].map((w) => ({ wch: w }));
   const wb = X.utils.book_new();
   X.utils.book_append_sheet(wb, ws, 'Pick list');
   X.writeFile(wb, `Pick list ${rec.docNo || rec.id}.xlsx`.replace(/[\\/:*?"<>|]/g, '-'));
