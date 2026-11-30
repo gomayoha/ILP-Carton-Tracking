@@ -80,8 +80,11 @@ Waiting on Yohan
 - [x] Published the new `firestore.rules` in the Firebase console (27 Nov 2026, 12:52; the live rules only allowed handoff/transfer/shipment, so supplier receipts and put-aways could not save to the shared database; the live DB had only 3 handoff records)
 - [x] In-app camera fixed (27 Nov 2026): `vendor/qr-scanner-worker.min.js` was cut off since the first commit, so the live camera never decoded on iPhone/Safari (Android Chrome used its built-in reader). Replaced with the complete qr-scanner 1.4.2 files; added "Scan with photo" backup (phone's own camera → read QR from the photo)
 - [x] Pushed v1.7.2; in-app camera works on the iPhone (Yohan, 30 Nov 2026)
-- [ ] Push v1.8.1 in GitHub Desktop (all warehouses + pick list print / Excel + ETD + stock on hand)
+- [x] Pushed v1.8.1 (checked live 30 Nov 2026: sw.js v1.8.1, all 8 warehouses, pick list buttons, no console errors)
 - [ ] Ask Ms Ly the 18 questions (`reference/review-1-dec/Questions for Ms Ly - warehouse process.pdf`), above all: where are CN / EX / HK, is PUR WH separate, pick list on paper or phone
+- [x] Meeting with Ms Ly done (30 Nov 2026): showed the full system; she asked for the pick list print / Excel and all warehouses in the system (both built same day)
+- [ ] Send Ms Ly the update message + "Quick guide - Carton QR Tracking.pdf" (1 page per step, 0–7 + tips; in `reference/review-1-dec/`) + the question sheet
+- [ ] The live database has a test supplier receipt "PS-PRACTICE-02" (30 Nov 2026, 5 cartons → PRINT). Void it before real data goes in (ask Yohan first)
 - [ ] Do the practice script (`reference/practice/0 Practice script`) until smooth
 - [ ] Phone + barcode-printer test with Yohan before the Teams demo (Fri 27 Nov 2026, 11:00, proposed to Ms Ly) — Round 6 of the practice script
 - [ ] Teams demo with Ms Ly before the end of the week of 23 Nov 2026 (promised): Excel upload → stickers → scan receipt → shipment scan → packing list
