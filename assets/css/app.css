@@ -484,6 +484,12 @@ table.data.edit .input { min-height: 38px; font-size: 13.5px; }
 .doc-table.pl th { font-size: 7pt; padding: 1.2mm; }
 .doc-table.pl td { padding: 1.2mm; }
 .doc-note { margin: 3mm 0 0; font-size: 9pt; }
+.picklist .tick { width: 9mm; }
+.picklist .tick::after { content: ''; display: block; width: 5mm; height: 5mm; border: .3mm solid #000; margin: auto; }
+.picklist .loc { font-size: 11pt; white-space: nowrap; }
+.picklist .doc-table td { vertical-align: middle; }
+.pick-how { font-size: 8.5pt; margin: 0 0 3mm; color: #333; }
+.pick-short { font-size: 10pt; margin: 6mm 0 2mm; }
 .signs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8mm; margin-top: 10mm; text-align: center; font-size: 9pt; }
 .signs span { display: block; font-weight: 600; }
 .signs b { display: block; margin-top: 18mm; border-top: .25mm solid #000; padding-top: 1.5mm; min-height: 6mm; font-weight: 500; }

@@ -3,7 +3,7 @@
 
 import { tr, bi } from './i18n.js';
 import { qrSvg, cartonPayload, recordPayload, locationPayload } from './qr.js';
-import { recordCartons, packingRows, totals, notation, fmtWO, unitLabel, warehouse, scanGroups, typeName, FSC } from './model.js';
+import { recordCartons, packingRows, totals, notation, fmtWO, unitLabel, warehouse, scanGroups, typeName, FSC, pickPlan, currentStock, locLabel } from './model.js';
 import { fmtDate, fmtNum, fmtDec, num, round } from './util.js';
 import { state } from './store.js';
 
@@ -230,6 +230,64 @@ export function packingListHTML(rec) {
     <footer class="doc-foot"><span>IDEA L PACK · Packing list ${esc(rec.docNo)}</span><span>Printed ${new Date().toLocaleString('en-GB')}</span></footer>
   </div>`;
 }
+
+// ── Pick list (for the pickers on the floor) ────────────────────────────────
+// One row per shelf + item, in shelf order, oldest stock first; a tick box per row and a short list.
+
+export function pickListData(rec) {
+  return pickPlan(rec, currentStock([...state.records.values()]));
+}
+
+export function pickListHTML(rec) {
+  const { rows, short, done } = pickListData(rec);
+  const from = warehouse(state.settings, rec.fromWh);
+  const totC = rows.reduce((a, r) => a + r.cartons, 0), totQ = round(rows.reduce((a, r) => a + num(r.qty), 0), 3);
+  const body = rows.map((r, i) => `<tr>
+      <td class="c">${i + 1}</td>
+      <td class="b loc">${r.loc ? esc(locLabel(r.loc)) : '<i>No location · Chưa có vị trí</i>'}</td>
+      <td class="mono">${esc(r.code)}<small>${esc(r.ref)}</small></td>
+      <td>${esc(r.desc)}${r.po ? `<small>PO ${esc(r.po)}</small>` : ''}</td>
+      <td class="c">${fmtDate(r.inDate)}</td>
+      <td class="c b">${r.cartons}</td>
+      <td class="r b">${fmtNum(r.qty)}${r.open ? `<small>open 1 carton: take ${fmtNum(r.open)} pcs<br>mở 1 thùng: lấy ${fmtNum(r.open)}</small>` : ''}</td>
+      <td class="tick"></td>
+    </tr>`).join('');
+  const shortRows = short.map((r) => `<tr><td class="mono">${esc(r.code)}<small>${esc(r.ref)}</small></td><td>${esc(r.desc)}</td><td class="r">${fmtNum(r.need)}</td><td class="r">${fmtNum(r.onHand)}</td><td class="r b">${fmtNum(r.missing)}</td></tr>`).join('');
+  const meta = (k, v) => `<div><span>${k}</span><b>${esc(v || '—')}</b></div>`;
+  return `<div class="doc picklist">
+    <header class="doc-head">
+      <img src="${LOGO}" alt="Idea L Pack" class="doc-logo">
+      <div class="doc-title"><h1>PICK LIST</h1><h2>DANH SÁCH LẤY HÀNG</h2></div>
+      <div class="doc-no"><span>Shipment · Số phiếu</span><b>${esc(rec.docNo)}</b><span>${fmtDate(rec.shipDate || rec.date)}</span><div class="doc-qr">${qrSvg(recordPayload(rec))}</div></div>
+    </header>
+    <div class="doc-meta">
+      ${meta('Customer · Khách hàng', [rec.customer, rec.shipTo].filter(Boolean).join(' — '))}
+      ${meta('Pick from · Lấy tại kho', from.name)}
+      ${meta('Request file · File yêu cầu', rec.pickFile)}
+      ${meta('To pick · Cần lấy', `${totC} cartons · thùng · ${fmtNum(totQ)} pcs`)}
+      ${done.length ? meta('Already scanned · Đã quét đủ', done.join(', ')) : ''}
+    </div>
+    <p class="pick-how">Oldest stock first. Take the cartons from each shelf, tick the box, then scan every carton on the shipment. · Hàng cũ lấy trước. Lấy thùng tại từng kệ, đánh dấu ô, sau đó quét tất cả thùng vào phiếu xuất.</p>
+    <table class="doc-table">
+      <thead><tr>
+        <th class="c">#</th><th>Shelf<small>Vị trí kệ</small></th><th>Item code<small>Mã hàng · customer ref</small></th><th>Description<small>Tên hàng</small></th>
+        <th class="c">Received<small>Ngày nhập</small></th><th class="c">Cartons<small>Số thùng</small></th><th class="r">Quantity<small>Số lượng</small></th><th class="c">✓</th>
+      </tr></thead>
+      <tbody>${body || '<tr><td colspan="8" class="c">Nothing left to pick · Không còn hàng cần lấy</td></tr>'}</tbody>
+      <tfoot><tr><td colspan="5" class="r">Total · Tổng</td><td class="c">${totC}</td><td class="r">${fmtNum(totQ)}</td><td></td></tr></tfoot>
+    </table>
+    ${short.length ? `<h3 class="pick-short">Not enough stock · Không đủ tồn kho</h3>
+    <table class="doc-table"><thead><tr><th>Item code<small>Mã hàng</small></th><th>Description<small>Tên hàng</small></th><th class="r">Still to pick<small>Cần lấy</small></th><th class="r">In stock<small>Tồn kho</small></th><th class="r">Short<small>Thiếu</small></th></tr></thead><tbody>${shortRows}</tbody></table>` : ''}
+    <div class="signs">
+      <div><span>Picked by · Người lấy hàng</span><b></b></div>
+      <div><span>Checked by · Người kiểm tra</span><b></b></div>
+      <div><span>Date · Ngày</span><b></b></div>
+    </div>
+    <footer class="doc-foot"><span>IDEA L PACK · Pick list ${esc(rec.docNo)}</span><span>Printed ${new Date().toLocaleString('en-GB')}</span></footer>
+  </div>`;
+}
+
+export const printPickList = (rec) => printDoc(pickListHTML(rec), '@page { size: A4 portrait; margin: 10mm; }');
 
 // ── Print trigger ───────────────────────────────────────────────────────────
 

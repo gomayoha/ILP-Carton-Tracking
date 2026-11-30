@@ -17,12 +17,26 @@ export const PRACTICE = (() => {
 const CLOUD = PRACTICE ? null : FIREBASE_CONFIG;
 export const setPractice = (on) => { location.href = location.pathname + '?practice=' + (on ? '1' : '0') + '#/'; };
 
+export const GROUP_WAREHOUSES = [
+  { code: 'PRO', name: 'Production (Vietnam)', vi: 'Sản xuất (Việt Nam)', short: 'production', layout: 'print', country: 'Vietnam' },
+  { code: 'PRINT', name: 'Print warehouse (Vietnam)', vi: 'Kho Print (Việt Nam)', short: 'print', layout: 'print', country: 'Vietnam' },
+  { code: 'PACK', name: 'Pack / Trading warehouse (Vietnam)', vi: 'Kho Pack / Trading (Việt Nam)', short: 'pack', layout: 'trading', country: 'Vietnam' },
+  { code: 'FR', name: 'France warehouse (Idea L Pack B.V.)', vi: 'Kho Pháp (Idea L Pack B.V.)', short: 'france', layout: 'trading', country: 'France' },
+  { code: 'CN', name: 'China warehouse (Idea L Pack CN)', vi: 'Kho Trung Quốc (Idea L Pack CN)', short: 'china', layout: 'trading', country: 'China' },
+  { code: 'AE', name: 'UAE warehouse (Idea L Pack MENA)', vi: 'Kho UAE (Idea L Pack MENA)', short: 'uae', layout: 'trading', country: 'UAE' },
+];
+
+// Saved settings keep their own names and extra warehouses; any group warehouse missing from them is
+// added, so every device always offers all warehouses of the group.
+export function withGroupWarehouses(list) {
+  const have = new Set((list || []).map((w) => w.code));
+  return [...(list || []), ...GROUP_WAREHOUSES.filter((w) => !have.has(w.code))];
+}
+
 export const DEFAULT_SETTINGS = {
-  warehouses: [
-    { code: 'PRO', name: 'Production', vi: 'Sản xuất', short: 'production', layout: 'print' },
-    { code: 'PRINT', name: 'Print warehouse', vi: 'Kho Print', short: 'print', layout: 'print' },
-    { code: 'PACK', name: 'Pack / Trading warehouse', vi: 'Kho Pack / Trading', short: 'pack', layout: 'trading' },
-  ],
+  // Every warehouse of the group (MD, 23 Nov 2026: China, Vietnam, France, UAE). Codes are stored on
+  // records, so never change a code once used; add a new one instead.
+  warehouses: GROUP_WAREHOUSES,
   defaults: {
     handoff: { fromWh: 'PRO', toWh: 'PRINT' },
     inbound: { toWh: 'PACK' },
@@ -36,7 +50,8 @@ export const DEFAULT_SETTINGS = {
 };
 
 const DEVICE_KEY = 'ilp.device';
-const DEFAULT_DEVICE = { labelPreset: 'thermal-100x55', qrMode: 'link', showLogo: true, deviceName: '', beep: true };
+// homeWh: the warehouse this phone / PC works in (France, China…). New records start from it.
+const DEFAULT_DEVICE = { labelPreset: 'thermal-100x55', qrMode: 'link', showLogo: true, deviceName: '', beep: true, homeWh: '' };
 
 function loadDevice() {
   try { return { ...DEFAULT_DEVICE, ...JSON.parse(localStorage.getItem(DEVICE_KEY) || '{}') }; } catch { return { ...DEFAULT_DEVICE }; }
@@ -222,6 +237,13 @@ export function newRecord(type) {
     fromWh: type === 'inbound' || type === 'putaway' ? '' : (d.fromWh || ''), toWh: type === 'shipment' ? '' : (d.toWh || ''),
     lines: [], scans: [], nextLn: 1, note: '',
   };
+  // A device set to its own warehouse (Settings → This device) starts every record from there.
+  const home = state.device.homeWh;
+  if (home && (state.settings.warehouses || []).some((w) => w.code === home)) {
+    if (type === 'shipment' || type === 'transfer') rec.fromWh = home;
+    if (type === 'inbound' || type === 'putaway') rec.toWh = home;
+    if (type === 'transfer' && rec.toWh === home) rec.toWh = '';
+  }
   if (type === 'handoff') Object.assign(rec, { deliveredBy: '', receivedBy: '', noteNo: '' });
   if (type === 'transfer') Object.assign(rec, { extRef: '', outNoteNo: '', noteNo: '' });
   // Supplier receipt: docNo = the supplier's packing list / invoice no.; extRef = our PO to the supplier.
@@ -381,6 +403,7 @@ const hooks = {
   },
   onSettings(s) {
     state.settings = { ...structuredClone(DEFAULT_SETTINGS), ...(s || {}) };
+    state.settings.warehouses = withGroupWarehouses(state.settings.warehouses);
     emit();
   },
   onStatus(s) { state.sync = { ...state.sync, ...s }; emit(); },

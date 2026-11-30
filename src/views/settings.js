@@ -85,6 +85,9 @@ export function SettingsPage() {
             { value: 'id', label: tr('Carton ID only — smallest code', 'Chỉ mã thùng — mã nhỏ nhất') },
             { value: 'data', label: tr('Data for scanner gun → Excel columns', 'Dữ liệu cho súng quét → cột Excel') }]} />
         </${Field}>
+        <${Field} label=${tr('This device works in', 'Thiết bị này dùng tại')} hint=${tr('New records start from this warehouse (shipments and transfers from it, receipts and put-aways into it).', 'Chứng từ mới bắt đầu từ kho này (xuất và chuyển từ kho này, nhận hàng và xếp kệ vào kho này).')}>
+          <${WhSelect} value=${d.homeWh || ''} onChange=${(v) => saveDevice({ homeWh: v })} warehouses=${s.settings.warehouses} allowEmpty />
+        </${Field}>
         <${Field} label=${tr('Device name (optional)', 'Tên thiết bị (tùy chọn)')} hint=${tr('Shown in record history, e.g. "Print WH PC".', 'Hiện trong lịch sử chứng từ, VD: "Máy tính kho Print".')}>
           <${Input} value=${d.deviceName} onInput=${(v) => saveDevice({ deviceName: v })} />
         </${Field}>

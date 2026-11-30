@@ -331,6 +331,27 @@ export async function downloadPackingList(rec) {
   X.writeFile(wb, `Packing list ${rec.docNo || rec.id}.xlsx`);
 }
 
+// Pick list for the floor: one row per shelf + item, oldest stock first, with an empty "Picked" column.
+export async function downloadPickList(rec, plan, whName) {
+  const X = await XLSX();
+  const head = [
+    ['IDEA L PACK — PICK LIST'],
+    ['Shipment', rec.docNo, '', 'Date', fmtDate(rec.shipDate || rec.date)],
+    ['Customer', [rec.customer, rec.shipTo].filter(Boolean).join(' — '), '', 'Pick from', whName || rec.fromWh || ''],
+    ['Request file', rec.pickFile || ''],
+    [],
+    ['#', 'Shelf', 'Internal code', 'Customer ref', 'Description', 'PO', 'Received', 'Cartons', 'Quantity', 'Open carton: take pcs', 'Picked (✓)', 'Note'],
+  ];
+  const body = plan.rows.map((r, i) => [i + 1, r.loc ? locLabel(r.loc) : 'no location', r.code, r.ref || '', r.desc || '', r.po || '', r.inDate ? fmtDate(r.inDate) : '', r.cartons, r.qty, r.open || '', '', '']);
+  const tot = [['', '', '', '', 'TOTAL', '', '', plan.rows.reduce((a, r) => a + r.cartons, 0), plan.rows.reduce((a, r) => a + num(r.qty), 0), '', '', '']];
+  const shortPart = plan.short.length ? [[], ['NOT ENOUGH STOCK'], ['Internal code', 'Customer ref', 'Description', 'Still to pick', 'In stock', 'Short'], ...plan.short.map((r) => [r.code, r.ref || '', r.desc || '', r.need, r.onHand, r.missing])] : [];
+  const ws = X.utils.aoa_to_sheet([...head, ...body, ...tot, ...shortPart]);
+  ws['!cols'] = [5, 11, 17, 14, 28, 14, 11, 8, 10, 12, 10, 18].map((w) => ({ wch: w }));
+  const wb = X.utils.book_new();
+  X.utils.book_append_sheet(wb, ws, 'Pick list');
+  X.writeFile(wb, `Pick list ${rec.docNo || rec.id}.xlsx`.replace(/[\\/:*?"<>|]/g, '-'));
+}
+
 export async function downloadLabelList(rec) {
   const rows = [['Carton ID', 'Carton', 'Internal code', 'Customer ref', 'Description', 'Qty', 'Unit', 'Doc no', 'WO / PO', 'Date']];
   for (const c of recordCartons(rec)) rows.push([c.id, `${c.n}/${c.of}`, c.code, c.ref || '', c.desc || '', c.qty, c.unit, rec.docNo, c.extraRef || '', rec.date]);

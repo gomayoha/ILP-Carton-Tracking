@@ -13,7 +13,7 @@ import { printLocationLabels } from '../print.js';
 export function StockPage() {
   const s = useStore();
   const whs = s.settings.warehouses || [];
-  const [wh, setWh] = useState(() => { try { return localStorage.getItem('ilp.stock.wh') || s.settings.defaults?.shipment?.fromWh || whs[0]?.code || ''; } catch { return whs[0]?.code || ''; } });
+  const [wh, setWh] = useState(() => { try { return localStorage.getItem('ilp.stock.wh') || s.device.homeWh || s.settings.defaults?.shipment?.fromWh || whs[0]?.code || ''; } catch { return whs[0]?.code || ''; } });
   const [q, setQ] = useState('');
   const [locs, setLocs] = useState('');
   const [withShipped, setWithShipped] = useState(true);

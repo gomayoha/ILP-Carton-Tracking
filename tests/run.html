@@ -15,7 +15,7 @@
 <p>Open this page from the local server (e.g. http://127.0.0.1:8765/tests/run.html). Every line should be green.</p>
 <div id="out"></div>
 <script type="module">
-  import { split, notation, packingRows, totals, movementBlocks, recordCartons, fmtWO, validate, handNotation, perCartonNotation, receiptState, hasReceipt, scanGroups, packingListLines, cartonPallet, excelDate, pickFromLines, pickProgress, currentStock, stockByLocation, rackOf, locLabel, cartonLedger, stockDataRows, STOCK_DATA_HEADER, textToLines, linesToTable, docNum, parseDims, docPO, pickSuggest, docSupplier, docNumber, qrInRows, STOCK_IN_HEADER, looseLines, closestCode } from '../src/model.js';
+  import { split, notation, packingRows, totals, movementBlocks, recordCartons, fmtWO, validate, handNotation, perCartonNotation, receiptState, hasReceipt, scanGroups, packingListLines, cartonPallet, excelDate, pickFromLines, pickProgress, currentStock, stockByLocation, rackOf, locLabel, cartonLedger, stockDataRows, STOCK_DATA_HEADER, textToLines, linesToTable, docNum, parseDims, docPO, pickSuggest, pickPlan, docSupplier, docNumber, qrInRows, STOCK_IN_HEADER, looseLines, closestCode } from '../src/model.js';
   import { incrementDocNo, norm } from '../src/util.js';
   import { parseScan, cartonPayload, locationPayload } from '../src/qr.js';
   import { DEFAULT_SETTINGS } from '../src/store.js';
@@ -226,6 +226,11 @@
   const sg = pickSuggest(fifo, 'FR', 'X', 250);
   eq('pick suggestion: stock on hand and oldest locations first', [sg.onHand, sg.enough, sg.from.map((g) => [g.loc, g.cartons])], [400, true, [['A.2.1', 1], ['B.1.1', 2]]]);
   eq('pick suggestion: not enough stock', pickSuggest(fifo, 'FR', 'X', 500).enough, false);
+  const plan = pickPlan({ fromWh: 'FR', pick: [{ code: 'X', ref: 'RX', qty: 250, cartons: 3 }, { code: 'Y', qty: 50 }], scans: [] }, fifo);
+  eq('pick plan: oldest first, by shelf, last carton opened', plan.rows.map((r) => [r.loc, r.code, r.cartons, r.qty, r.open]), [['A.2.1', 'X', 1, 100, 0], ['B.1.1', 'X', 2, 150, 50]]);
+  eq('pick plan: item without stock is listed as short', plan.short.map((r) => [r.code, r.missing]), [['Y', 50]]);
+  eq('pick plan: what is already scanned is not picked again', pickPlan({ fromWh: 'FR', pick: [{ code: 'X', qty: 250 }], scans: [{ code: 'X', qty: 200 }] }, fifo).rows.map((r) => [r.loc, r.qty]), [['A.2.1', 50]]);
+  eq('shipment can be saved with only a pick list', validate({ type: 'shipment', docNo: 'IDE1', date: '2026-11-30', customer: 'C', lines: [], scans: [], pick: [{ code: 'X', qty: 1 }] }), []);
   eq('supplier name read from the document', [docSupplier('CÔNG TY TNHH NHÀ CUNG CẤP MẪU\nĐịa chỉ: KCN'), docSupplier('BIÊN BẢN GIAO HÀNG\nĐơn vị bán hàng: CÔNG TY TNHH MẪU HAI\nTên đơn vị mua hàng: CÔNG TY TNHH IDEA L PRINT'), docSupplier('IDEA L PACK B.V\nPACKING LIST')],
     ['CÔNG TY TNHH NHÀ CUNG CẤP MẪU', 'CÔNG TY TNHH MẪU HAI', '']);
   eq('document number read from the document', [docNumber('Ngày 21 · Số: PX0001/11'), docNumber('Packing List No. F20B11-PO'), docNumber('Số lượng 100')], ['PX0001/11', 'F20B11-PO', '']);

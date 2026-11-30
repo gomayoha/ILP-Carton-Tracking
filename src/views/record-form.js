@@ -8,8 +8,8 @@ import { UNITS, FSC, perCartonNotation, handNotation, split, notation, totals, v
 import { num, round, fmtNum, fmtDec, newId, today, clean, go, normLoc } from '../util.js';
 import { parseScan } from '../qr.js';
 import { Scanner, feedback } from './scanner.js';
-import { printLabels } from '../print.js';
-import { parsePackingListFile, downloadStockInTemplate } from '../excel.js';
+import { printLabels, printPickList, pickListData } from '../print.js';
+import { parsePackingListFile, downloadStockInTemplate, downloadPickList, warehouse } from '../excel.js';
 
 // Practice mode keeps its own drafts, so a practice draft never shows up in the real app.
 const draftKey = (type) => `ilp.draft.${PRACTICE ? 'practice.' : ''}new.${type}`;
@@ -294,6 +294,8 @@ function PickList({ rec, setRec }) {
     <div class="pick-actions">
       <label class=${'btn secondary small' + (busy ? ' disabled' : '')}><${Icon} name="upload" /><span>${busy ? tr('Reading…', 'Đang đọc…') : (rec.pick || []).length ? tr('Replace pick list', 'Thay danh sách') : tr('Upload delivery packing list (PDF or Excel)', 'Tải packing list giao hàng (PDF hoặc Excel)')}</span>
         <input type="file" accept=".xlsx,.xls,.csv,.pdf" hidden onChange=${onFile} disabled=${busy} /></label>
+      ${(rec.pick || []).length > 0 && html`<${Btn} small icon="printer" onClick=${() => printPickList(rec)}>${tr('Print pick list', 'In danh sách lấy hàng')}</${Btn}>
+        <${Btn} small icon="download" onClick=${() => downloadPickList(rec, pickListData(rec), (warehouse(state.settings, rec.fromWh) || {}).name)}>${tr('Pick list .xlsx', 'Danh sách lấy hàng .xlsx')}</${Btn}>`}
       ${(rec.pick || []).length > 0 && html`<button class="link small" onClick=${() => { setRec((r) => ({ ...r, pick: [], pickFile: '' })); setMsg(null); }}>${tr('Remove pick list', 'Bỏ danh sách')}</button>`}
     </div>
     ${msg && html`<p class=${'small ' + (msg.bad ? 'bad-text' : 'muted')}>${msg.text}${msg.warn ? ' ' + msg.warn : ''}</p>`}

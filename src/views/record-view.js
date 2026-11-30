@@ -6,10 +6,10 @@ import { useStore, getRecord, voidRecord, restoreRecord, deleteRecord, recordsUs
 import { Icon, Btn, Chip, PageHead, Confirm, Empty, Modal, Field, Input } from '../components.js';
 import { typeName, totals, recordCartons, scanGroups, notation, unitLabel, fmtWO, packingRows, movementBlocks, warehouse, hasReceipt, receiptState, expectedCartonIds, pickProgress } from '../model.js';
 import { fmtDate, fmtDateTime, fmtNum, fmtDec, num, toTSV, copyText, go } from '../util.js';
-import { printLabels, printSlip, printPackingList, labelHTML } from '../print.js';
+import { printLabels, printSlip, printPackingList, printPickList, pickListData, labelHTML } from '../print.js';
 import { parseScan } from '../qr.js';
 import { Scanner, feedback } from './scanner.js';
-import { downloadQrIn, downloadPackingList, downloadStockRows, downloadLabelList } from '../excel.js';
+import { downloadQrIn, downloadPackingList, downloadStockRows, downloadLabelList, downloadPickList } from '../excel.js';
 
 function LabelPreview({ rec, carton, device }) {
   return html`<div class="label-preview" dangerouslySetInnerHTML=${{ __html: labelHTML(carton, rec, device.labelPreset, { qrMode: device.qrMode, showLogo: device.showLogo }) }}></div>`;
@@ -120,6 +120,8 @@ export function RecordView({ id }) {
       ${rc && !voided && html`<${Btn} kind=${rc.status === 'received' ? '' : 'primary'} icon="scan" onClick=${() => setConfirm('receipt')}>${rc.status === 'received' ? tr('Recount / edit receipt', 'Đếm lại / sửa xác nhận') : tr('Confirm receipt (warehouse)', 'Xác nhận nhận hàng (kho)')}</${Btn}>`}
       ${cartons.length > 0 && html`<${Btn} kind="primary" icon="printer" onClick=${() => doPrintLabels(cartons)} disabled=${voided}>${tr('Print all labels', 'In tất cả nhãn')} (${cartons.length})</${Btn}>`}
       ${!isPut && html`<${Btn} icon="file" onClick=${doPrintDoc}>${isShip ? tr('Print packing list', 'In packing list') : tr('Print slip', 'In phiếu')}</${Btn}>`}
+      ${isShip && (rec.pick || []).length > 0 && html`<${Btn} icon="printer" onClick=${() => printPickList(rec)}>${tr('Print pick list', 'In danh sách lấy hàng')}</${Btn}>
+      <${Btn} icon="download" onClick=${() => downloadPickList(rec, pickListData(rec), wh(rec.fromWh))}>${tr('Pick list .xlsx', 'Danh sách lấy hàng .xlsx')}</${Btn}>`}
       ${isShip && html`<${Btn} icon="download" onClick=${() => downloadPackingList(rec)}>${tr('Packing list .xlsx', 'Packing list .xlsx')}</${Btn}>`}
       ${(isIn || rec.type === 'handoff') && html`<${Btn} icon="download" onClick=${() => downloadQrIn(rec, (warehouse(s.settings, rec.toWh) || {}).name)}>${tr('Received list (QR in) .xlsx', 'Danh sách nhận (QR in) .xlsx')}</${Btn}>`}
       ${!isPut && html`<${Btn} icon="copy" onClick=${copyStock} disabled=${voided}>${tr('Copy rows for stock report', 'Sao chép dòng cho stock report')}</${Btn}>

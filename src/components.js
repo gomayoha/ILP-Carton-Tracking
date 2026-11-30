@@ -155,10 +155,23 @@ export function ItemPicker({ value, onPick, onInput, placeholder, autofocus }) {
   </div>`;
 }
 
+// Warehouses grouped by country (Vietnam, France, China, UAE…); ones without a country at the end.
 export function WhSelect({ value, onChange, warehouses, allowEmpty }) {
-  const opts = (warehouses || []).map((w) => ({ value: w.code, label: tr(w.name, w.vi) }));
-  if (allowEmpty) opts.unshift({ value: '', label: '—' });
-  return html`<${Select} value=${value} onChange=${onChange} options=${opts} />`;
+  const list = warehouses || [];
+  const groups = [];
+  for (const w of list) {
+    const k = w.country || '';
+    let g = groups.find((x) => x.k === k);
+    if (!g) groups.push((g = { k, items: [] }));
+    g.items.push(w);
+  }
+  const opt = (w) => html`<option value=${w.code} selected=${w.code === value}>${tr(w.name, w.vi)}</option>`;
+  const known = list.some((w) => w.code === value);
+  return html`<select class="input" value=${value} onChange=${(e) => onChange(e.target.value)}>
+    ${(allowEmpty || !value) && html`<option value="" selected=${!value}>—</option>`}
+    ${value && !known && html`<option value=${value} selected>${value}</option>`}
+    ${groups.map((g) => (g.k ? html`<optgroup label=${g.k}>${g.items.map(opt)}</optgroup>` : g.items.map(opt)))}
+  </select>`;
 }
 
 export function Toast({ toast }) {

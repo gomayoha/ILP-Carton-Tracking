@@ -393,7 +393,7 @@ export function validate(rec, { docNoTaken } = {}) {
   if (rec.type === 'inbound') { req(clean(rec.supplier), 'Supplier is required.', 'Cần nhập nhà cung cấp.'); req(rec.toWh, 'Receiving warehouse is required.', 'Cần chọn kho nhận.'); }
   else if (rec.type !== 'shipment') req(rec.fromWh !== rec.toWh, 'From and To must be different.', 'Nơi giao và nơi nhận phải khác nhau.');
   const lines = rec.lines || [];
-  req(lines.length || (rec.scans || []).length, 'Add at least one item.', 'Cần thêm ít nhất một mã hàng.');
+  req(lines.length || (rec.scans || []).length || (rec.type === 'shipment' && (rec.pick || []).length), 'Add at least one item.', 'Cần thêm ít nhất một mã hàng.');
   lines.forEach((l, i) => {
     const n = i + 1;
     req(clean(l.code), `Line ${n}: item code is required.`, `Dòng ${n}: cần nhập mã hàng.`);
@@ -760,6 +760,38 @@ export function pickSuggest(stock, wh, code, need) {
   let left = num(need);
   for (const g of ordered) { if (left <= 0) break; take.push(g); left = round(left - g.qty, 3); }
   return { onHand, enough: onHand >= num(need), from: take };
+}
+
+// Pick plan for the floor (printed / Excel pick list): what is still to pick for each item on the
+// list, which shelf to take it from (oldest stock first) and how many cartons there. One row per
+// item + shelf, sorted by shelf so the picker walks the racks once. Items without enough stock get
+// a "short" row. `stock` is currentStock(), which already leaves out cartons scanned on saved shipments.
+export function pickPlan(rec, stock) {
+  const pp = pickProgress(rec);
+  const scanned = new Set((rec.scans || []).map((x) => x.cid));
+  const rows = [];
+  const short = [];
+  for (const p of pp.rows) {
+    let left = round(num(p.qty) - num(p.gotQty), 3);
+    if (left <= 0) continue;
+    const mine = stock.filter((c) => c.code === p.code && (!rec.fromWh || c.wh === rec.fromWh) && !scanned.has(c.cid))
+      .sort((a, b) => String(a.inDate || a.date || '').localeCompare(String(b.inDate || b.date || '')) || locCompare(a.loc, b.loc) || num(b.qty) - num(a.qty));
+    const onHand = round(mine.reduce((a, c) => a + num(c.qty), 0), 3);
+    const byLoc = new Map();
+    for (const c of mine) {
+      if (left <= 0) break;
+      const take = Math.min(num(c.qty), left);
+      const g = byLoc.get(c.loc) || { loc: c.loc, code: p.code, ref: p.ref || '', desc: p.desc || '', po: p.po || '', inDate: c.inDate || c.date || '', cartons: 0, qty: 0, open: 0, cids: [] };
+      g.cartons += 1; g.qty = round(g.qty + take, 3); g.cids.push(c.cid);
+      if (take < num(c.qty)) g.open = take;
+      byLoc.set(c.loc, g);
+      left = round(left - take, 3);
+    }
+    rows.push(...byLoc.values());
+    if (left > 0) short.push({ code: p.code, ref: p.ref || '', desc: p.desc || '', need: round(num(p.qty) - num(p.gotQty), 3), onHand, missing: left });
+  }
+  rows.sort((a, b) => locCompare(a.loc, b.loc) || a.code.localeCompare(b.code));
+  return { rows, short, done: pp.rows.filter((r) => num(r.gotQty) >= num(r.qty)).map((r) => r.code) };
 }
 
 // ── What the document says about itself ─────────────────────────────────────
