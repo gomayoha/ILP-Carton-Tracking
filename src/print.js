@@ -234,7 +234,7 @@ export function packingListHTML(rec) {
 }
 
 // ── Pick list (for the pickers on the floor) ────────────────────────────────
-// One row per shelf + item, in shelf order, oldest stock first; a tick box per row and a short list.
+// One row per shelf + item, each item oldest stock-in date first (FIFO); a tick box per row and a short list.
 
 export function pickListData(rec) {
   return pickPlan(rec, currentStock([...state.records.values()]));
@@ -260,7 +260,7 @@ export function pickListHTML(rec) {
   return `<div class="doc picklist">
     <header class="doc-head">
       <img src="${LOGO}" alt="Idea L Pack" class="doc-logo">
-      <div class="doc-title"><h1>PICK LIST</h1><h2>DANH SÁCH LẤY HÀNG</h2></div>
+      <div class="doc-title"><h1>PICK LIST · FIFO</h1><h2>DANH SÁCH LẤY HÀNG · NHẬP TRƯỚC XUẤT TRƯỚC</h2></div>
       <div class="doc-no"><span>Shipment · Số phiếu</span><b>${esc(rec.docNo)}</b><span>${fmtDate(rec.shipDate || rec.date)}</span><div class="doc-qr">${qrSvg(recordPayload(rec))}</div></div>
     </header>
     <div class="doc-meta">
@@ -271,11 +271,12 @@ export function pickListHTML(rec) {
       ${meta('To pick · Cần lấy', `${totC} cartons · thùng · ${fmtNum(totQ)} pcs`)}
       ${done.length ? meta('Already scanned · Đã quét đủ', done.join(', ')) : ''}
     </div>
-    <p class="pick-how">Oldest stock first. Take the cartons from each shelf, tick the box, then scan every carton on the shipment. · Hàng cũ lấy trước. Lấy thùng tại từng kệ, đánh dấu ô, sau đó quét tất cả thùng vào phiếu xuất.</p>
+    <div class="pick-how"><b class="fifo">FIFO</b><div><b>First in, first out:</b> the cartons on this list are the oldest in stock (earliest stock-in date). Each item is listed oldest first. Take these cartons, tick the box, then scan every carton on the shipment.<br>
+      <b>Nhập trước, xuất trước:</b> các thùng trong danh sách là hàng tồn lâu nhất (ngày nhập sớm nhất). Mỗi mã hàng được xếp từ hàng cũ nhất. Lấy đúng các thùng này, đánh dấu ô, sau đó quét tất cả thùng vào phiếu xuất.</div></div>
     <table class="doc-table">
       <thead><tr>
         <th class="c">#</th><th>Shelf<small>Vị trí kệ</small></th><th>Item code<small>Mã hàng · customer ref</small></th><th>Description<small>Tên hàng</small></th>
-        <th class="c">Received<small>Ngày nhập</small></th><th class="r">In stock<small>Tồn kho</small></th><th class="c">Cartons<small>Số thùng</small></th><th class="r">Quantity<small>Số lượng</small></th><th class="c">✓</th>
+        <th class="c">Stock-in date<small>Ngày nhập (FIFO)</small></th><th class="r">In stock<small>Tồn kho</small></th><th class="c">Cartons<small>Số thùng</small></th><th class="r">Quantity<small>Số lượng</small></th><th class="c">✓</th>
       </tr></thead>
       <tbody>${body || '<tr><td colspan="9" class="c">Nothing left to pick · Không còn hàng cần lấy</td></tr>'}</tbody>
       <tfoot><tr><td colspan="6" class="r">Total · Tổng</td><td class="c">${totC}</td><td class="r">${fmtNum(totQ)}</td><td></td></tr></tfoot>

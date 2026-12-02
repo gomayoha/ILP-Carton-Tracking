@@ -488,7 +488,8 @@ table.data.edit .input { min-height: 38px; font-size: 13.5px; }
 .picklist .tick::after { content: ''; display: block; width: 5mm; height: 5mm; border: .3mm solid #000; margin: auto; }
 .picklist .loc { font-size: 11pt; white-space: nowrap; }
 .picklist .doc-table td { vertical-align: middle; }
-.pick-how { font-size: 8.5pt; margin: 0 0 3mm; color: #333; }
+.pick-how { display: flex; gap: 3mm; align-items: flex-start; font-size: 8.5pt; line-height: 1.4; margin: 0 0 3mm; color: #222; border: 0.3mm solid #000; border-left-width: 1.5mm; padding: 2mm 3mm; }
+.pick-how .fifo { flex: none; font-size: 13pt; letter-spacing: .05em; background: #000; color: #fff; padding: 1mm 2.5mm; border-radius: 1mm; }
 .pick-short { font-size: 10pt; margin: 6mm 0 2mm; }
 .signs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8mm; margin-top: 10mm; text-align: center; font-size: 9pt; }
 .signs span { display: block; font-weight: 600; }

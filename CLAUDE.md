@@ -74,6 +74,8 @@ Done
 - [x] Ms Ly's meeting, 30 Nov 2026: **all group warehouses** in every warehouse list (`GROUP_WAREHOUSES` in `store.js`: PRO / PRINT / PACK Vietnam, FR France B.V., CN China, AE UAE MENA; grouped by country in the dropdowns; saved settings always get any missing group warehouse; never change a code once used). Settings → "This device works in" (`device.homeWh`): new records and the Stock page start from that warehouse. **Pick list for the floor**: "Print pick list" (A4, one row per shelf + item, shelf order, oldest stock first, cartons + qty, opened-carton pcs, tick box, not-enough-stock table, signatures) and "Pick list .xlsx" on the shipment form and page (`pickPlan`); a shipment can be saved with only a pick list (office prepares, floor picks and scans later). v1.8.0. Question sheet for Ms Ly (18 practical questions, PDF in `reference/review-1-dec/`)
 - [x] Checked against Ms Ly's "QR project detail data (2).xlsx" (30 Nov 2026), every line of Inbound / Outbound / QR in / Stock data is covered. Her "Sheet3" lists CN, EX and HK as separate warehouses (one responsible person) → EX and HK added. Mer request ETD read (`etd`, fills the ship date) and shown on the pick list; pick list shows stock on hand ("physical inventory") per item. v1.8.1
 - [x] Ms Ly's "test delivery 26.11.2026.xlsx" (30 Nov 2026) = Mer's delivery schedule (PO DATE, SO number, PO REF., COMPONENT CODE, INTERNAL REF., Balance, ETD confirm before, Confirm ETD buyer, Place ship, Deliveried, Customer confirm), one row per order, several places. Reader: lines marked Completed are left out (with a note), buyer ETD wins over "ETD confirm before", the same item on two POs = one pick row with both POs. Tested on her file: 9 rows → 2 Completed left out → 6 items, 43,462 pcs. v1.8.2
+- [x] FIFO written on the pick list (Ms Ly, 2 Dec 2026): printed pick list titled "PICK LIST · FIFO", FIFO box (EN + VN), column "Stock-in date (FIFO)"; rows grouped by item, oldest stock-in date first, then shelf (was shelf order); same in the Excel pick list and on screen. Scanning a newer carton is still allowed (no warning yet). v1.8.4
+- [x] Vietnamese quick guide + Vietnamese presentation (phone screens in Vietnamese) in `reference/review-1-dec/` (2 Dec 2026)
 - [x] Pick up: on a shipment, upload the delivery packing list as a pick list (`rec.pick`, `pickProgress`); scanning warns on items not on the list / too many; the shipment page shows short / complete (25 Nov 2026)
 
 Waiting on Yohan
@@ -81,7 +83,8 @@ Waiting on Yohan
 - [x] Published the new `firestore.rules` in the Firebase console (27 Nov 2026, 12:52; the live rules only allowed handoff/transfer/shipment, so supplier receipts and put-aways could not save to the shared database; the live DB had only 3 handoff records)
 - [x] In-app camera fixed (27 Nov 2026): `vendor/qr-scanner-worker.min.js` was cut off since the first commit, so the live camera never decoded on iPhone/Safari (Android Chrome used its built-in reader). Replaced with the complete qr-scanner 1.4.2 files; added "Scan with photo" backup (phone's own camera → read QR from the photo)
 - [x] Pushed v1.7.2; in-app camera works on the iPhone (Yohan, 30 Nov 2026)
-- [ ] Push v1.8.3 (Mer delivery schedule upload + no pallet number on the inbound sticker)
+- [ ] Push v1.8.3 + v1.8.4 (no pallet number on the inbound sticker; FIFO on the pick list)
+- [ ] Send the Vietnamese quick guide + presentation to the team
 - [x] Pushed v1.8.1 (checked live 30 Nov 2026: sw.js v1.8.1, all 8 warehouses, pick list buttons, no console errors)
 - [ ] Ask Ms Ly the 18 questions (`reference/review-1-dec/Questions for Ms Ly - warehouse process.pdf`), above all: where are CN / EX / HK, is PUR WH separate, pick list on paper or phone
 - [x] Meeting with Ms Ly done (30 Nov 2026): showed the full system; she asked for the pick list print / Excel and all warehouses in the system (both built same day)
@@ -98,6 +101,7 @@ Waiting on Ms Ly
 - [ ] Info per warehouse (China, France, UAE): contact, inbound docs, locations, pick up, outbound, volume, equipment, stock report, language
 
 To build (in order)
+- [ ] Optional (offered to Yohan 2 Dec 2026): warn when a newer carton is scanned while older stock of the item exists
 - [ ] FIFO by production date for chemicals (after the review; Ms Ly asked not to mention it to the boss)
 - [ ] Warn before saving a record with ~3,000+ scanned cartons (Firestore 1 MB per document ≈ 4,000 scans); suggest splitting
 - [ ] China access: Google/Firebase is blocked in mainland China — find a solution (e.g. a China-reachable host/proxy or a separate backend) before China goes live; put it on the 1 Dec review as a risk with a date

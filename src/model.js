@@ -774,7 +774,7 @@ export function pickSuggest(stock, wh, code, need) {
 
 // Pick plan for the floor (printed / Excel pick list): what is still to pick for each item on the
 // list, which shelf to take it from (oldest stock first) and how many cartons there. One row per
-// item + shelf, sorted by shelf so the picker walks the racks once. Items without enough stock get
+// item + shelf, each item's rows oldest stock-in date first (FIFO). Items without enough stock get
 // a "short" row. `stock` is currentStock(), which already leaves out cartons scanned on saved shipments.
 export function pickPlan(rec, stock) {
   const pp = pickProgress(rec);
@@ -800,7 +800,8 @@ export function pickPlan(rec, stock) {
     rows.push(...byLoc.values());
     if (left > 0) short.push({ code: p.code, ref: p.ref || '', desc: p.desc || '', need: round(num(p.qty) - num(p.gotQty), 3), onHand, missing: left });
   }
-  rows.sort((a, b) => locCompare(a.loc, b.loc) || a.code.localeCompare(b.code));
+  // FIFO shown on paper (Ms Ly, 2 Dec 2026): each item together, oldest stock-in date first, then shelf.
+  rows.sort((a, b) => a.code.localeCompare(b.code) || String(a.inDate).localeCompare(String(b.inDate)) || locCompare(a.loc, b.loc));
   return { rows, short, done: pp.rows.filter((r) => num(r.gotQty) >= num(r.qty)).map((r) => r.code) };
 }
 

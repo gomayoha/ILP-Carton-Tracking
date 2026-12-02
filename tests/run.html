@@ -235,6 +235,8 @@
   eq('pick suggestion: not enough stock', pickSuggest(fifo, 'FR', 'X', 500).enough, false);
   const plan = pickPlan({ fromWh: 'FR', pick: [{ code: 'X', ref: 'RX', qty: 250, cartons: 3 }, { code: 'Y', qty: 50 }], scans: [] }, fifo);
   eq('pick plan: oldest first, by shelf, last carton opened, stock on hand', plan.rows.map((r) => [r.loc, r.code, r.cartons, r.qty, r.open, r.onHand]), [['A.2.1', 'X', 1, 100, 0, 400], ['B.1.1', 'X', 2, 150, 50, 400]]);
+  eq('pick plan: FIFO on paper — older shelf listed first even if its shelf name comes later', pickPlan({ fromWh: 'FR', pick: [{ code: 'X', qty: 200 }], scans: [] },
+    [{ cid: 'n', code: 'X', qty: 100, wh: 'FR', loc: 'A.1.1', inDate: '2026-12-01' }, { cid: 'o', code: 'X', qty: 100, wh: 'FR', loc: 'C.3.1', inDate: '2026-11-20' }]).rows.map((r) => [r.loc, r.inDate]), [['C.3.1', '2026-11-20'], ['A.1.1', '2026-12-01']]);
   eq('pick plan: item without stock is listed as short', plan.short.map((r) => [r.code, r.missing]), [['Y', 50]]);
   eq('pick plan: what is already scanned is not picked again', pickPlan({ fromWh: 'FR', pick: [{ code: 'X', qty: 250 }], scans: [{ code: 'X', qty: 200 }] }, fifo).rows.map((r) => [r.loc, r.qty]), [['A.2.1', 50]]);
   eq('shipment can be saved with only a pick list', validate({ type: 'shipment', docNo: 'IDE1', date: '2026-11-30', customer: 'C', lines: [], scans: [], pick: [{ code: 'X', qty: 1 }] }), []);

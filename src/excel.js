@@ -335,12 +335,13 @@ export async function downloadPackingList(rec) {
 export async function downloadPickList(rec, plan, whName) {
   const X = await XLSX();
   const head = [
-    ['IDEA L PACK — PICK LIST'],
+    ['IDEA L PACK — PICK LIST (FIFO: first in, first out)'],
+    ['FIFO: the cartons on this list are the oldest in stock (earliest stock-in date). Each item is listed oldest first.'],
     ['Shipment', rec.docNo, '', 'Date', fmtDate(rec.shipDate || rec.date)],
     ['Customer', [rec.customer, rec.shipTo].filter(Boolean).join(' — '), '', 'Pick from', whName || rec.fromWh || ''],
     ['Request file', rec.pickFile || '', '', 'ETD', [...new Set((rec.pick || []).map((p) => p.etd).filter(Boolean))].map(fmtDate).join(', ')],
     [],
-    ['#', 'Shelf', 'Internal code', 'Customer ref', 'Description', 'PO', 'Received', 'In stock', 'Cartons', 'Quantity', 'Open carton: take pcs', 'Picked (✓)', 'Note'],
+    ['#', 'Shelf', 'Internal code', 'Customer ref', 'Description', 'PO', 'Stock-in date (FIFO)', 'In stock', 'Cartons', 'Quantity', 'Open carton: take pcs', 'Picked (✓)', 'Note'],
   ];
   const body = plan.rows.map((r, i) => [i + 1, r.loc ? locLabel(r.loc) : 'no location', r.code, r.ref || '', r.desc || '', r.po || '', r.inDate ? fmtDate(r.inDate) : '', r.onHand, r.cartons, r.qty, r.open || '', '', '']);
   const tot = [['', '', '', '', 'TOTAL', '', '', '', plan.rows.reduce((a, r) => a + r.cartons, 0), plan.rows.reduce((a, r) => a + num(r.qty), 0), '', '', '']];
