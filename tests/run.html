@@ -15,7 +15,7 @@
 <p>Open this page from the local server (e.g. http://127.0.0.1:8765/tests/run.html). Every line should be green.</p>
 <div id="out"></div>
 <script type="module">
-  import { split, notation, packingRows, totals, movementBlocks, recordCartons, fmtWO, validate, handNotation, perCartonNotation, receiptState, hasReceipt, scanGroups, packingListLines, cartonPallet, excelDate, pickFromLines, pickProgress, currentStock, stockByLocation, rackOf, locLabel, cartonLedger, stockDataRows, STOCK_DATA_HEADER, textToLines, linesToTable, docNum, parseDims, docPO, pickSuggest, pickPlan, docSupplier, docNumber, qrInRows, STOCK_IN_HEADER, looseLines, closestCode } from '../src/model.js';
+  import { split, notation, packingRows, totals, movementBlocks, recordCartons, fmtWO, validate, handNotation, perCartonNotation, receiptState, hasReceipt, scanGroups, packingListLines, cartonPallet, excelDate, pickFromLines, pickProgress, currentStock, stockByLocation, rackOf, locLabel, cartonLedger, stockDataRows, STOCK_DATA_HEADER, textToLines, linesToTable, docNum, parseDims, docPO, pickSuggest, pickPlan, docSupplier, docNumber, qrInRows, STOCK_IN_HEADER, looseLines, closestCode, supplierStickerRows, supplierEmail } from '../src/model.js';
   import { incrementDocNo, norm } from '../src/util.js';
   import { parseScan, cartonPayload, locationPayload } from '../src/qr.js';
   import { DEFAULT_SETTINGS } from '../src/store.js';
@@ -260,6 +260,16 @@
   eq('opened carton: second shipment takes the rest, carton leaves stock', currentStock([recv, put, shipOut, openShip, { ...openShip, id: 'SHP00003', createdAt: 5, scans: [{ cid: ids10[1], code: 'ILPTST00000010', qty: 150, full: 150 }] }]).some((c) => c.cid === ids10[1]), false);
   eq('opened carton is not marked shipped in Stock data', cartonLedger([recv, openShip]).find((c) => c.cid === ids10[1]).shipped, null);
   eq('pick progress counts the pieces taken, not the carton', pickProgress({ pick: [{ code: 'ILPTST00000010', qty: 100, cartons: 0 }], scans: openShip.scans }).rows[0].status, 'done');
+
+  // Supplier sticker pack: Purchasing sends the stickers, the supplier sticks one per carton
+  const supRec = { id: 'SUPP0001', type: 'inbound', docNo: 'PL-9', date: '2026-12-04', supplier: 'Supplier One', toWh: 'FR', extRef: 'PO-77', lines: [
+    { ln: 1, code: 'ILPTST00000056', ref: 'R1', desc: 'Box', unit: 'piece', qty: 1050, ppc: 250 },
+    { ln: 2, code: 'ILPTST00000057', ref: 'R2', desc: 'Lid', unit: 'piece', qty: 300, ppc: 300, po: 'PO-78' }] };
+  eq('supplier stickers: carton numbers 1…N across the list, odd carton kept', supplierStickerRows(supRec).map((r) => [r.code, r.cartonNos, r.cartons, r.perCarton, r.odd, r.qty, r.po]),
+    [['ILPTST00000056', '1–5', 5, 250, 50, 1050, 'PO-77'], ['ILPTST00000057', '6', 1, 300, 0, 300, 'PO-78']]);
+  const mail = supplierEmail(supRec, { whName: 'France warehouse' });
+  eq('supplier email: every PO, carton count, supplier and warehouse', [mail.po, mail.cartons, mail.subject.includes('PO-77, PO-78'), mail.body.startsWith('Dear Supplier One,'), mail.body.includes('6 cartons, delivery to France warehouse')], ['PO-77, PO-78', 6, true, true, true]);
+  eq('supplier email: no supplier name → polite greeting', supplierEmail({ ...supRec, supplier: '' }).body.split('\n')[0], 'Dear Sir or Madam,');
 
   out.insertAdjacentHTML('afterbegin', `<h2 class="${failed ? 'fail' : 'pass'}">${failed ? `${failed} failed, ${passed} passed` : `All ${passed} tests passed`}</h2>`);
   document.title = failed ? `✗ ${failed} failed` : `✓ ${passed} passed`;

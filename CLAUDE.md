@@ -77,6 +77,7 @@ Done
 - [x] Ms Ly's "test delivery 26.11.2026.xlsx" (30 Nov 2026) = Mer's delivery schedule (PO DATE, SO number, PO REF., COMPONENT CODE, INTERNAL REF., Balance, ETD confirm before, Confirm ETD buyer, Place ship, Deliveried, Customer confirm), one row per order, several places. Reader: lines marked Completed are left out (with a note), buyer ETD wins over "ETD confirm before", the same item on two POs = one pick row with both POs. Tested on her file: 9 rows → 2 Completed left out → 6 items, 43,462 pcs. v1.8.2
 - [x] FIFO written on the pick list (Ms Ly, 2 Dec 2026): printed pick list titled "PICK LIST · FIFO", FIFO box (EN + VN), column "Stock-in date (FIFO)"; rows grouped by item, oldest stock-in date first, then shelf (was shelf order); same in the Excel pick list and on screen. Scanning a newer carton is still allowed (no warning yet). v1.8.4
 - [x] Vietnamese quick guide + Vietnamese presentation (phone screens in Vietnamese) in `reference/review-1-dec/` (2 Dec 2026)
+- [x] **Supplier stickers, phase 1** (4 Dec 2026, v1.9.0): Purchasing sends the stickers (Yohan: "Purchasing should send for now"). Supplier receipt page → "Stickers for the supplier": carton table, "Save stickers as PDF" (page 1 = 4 picture steps + which carton numbers belong to which item; then A4 sheets 8 per page 105 × 74 mm, whatever the device's label size; PDF file named "Carton stickers - PO - supplier") and a ready-made English email (subject + message, copy buttons) — `supplierStickerRows`, `supplierEmail` (model.js, tested), `supplierPackHTML` (print.js). Inbound stickers show the receipt PO when the line has none. A receipt saved before arrival is the "expected" receipt (status "Awaiting warehouse receipt")
 - [x] Pick up: on a shipment, upload the delivery packing list as a pick list (`rec.pick`, `pickProgress`); scanning warns on items not on the list / too many; the shipment page shows short / complete (25 Nov 2026)
 
 Waiting on Yohan
@@ -84,7 +85,7 @@ Waiting on Yohan
 - [x] Published the new `firestore.rules` in the Firebase console (27 Nov 2026, 12:52; the live rules only allowed handoff/transfer/shipment, so supplier receipts and put-aways could not save to the shared database; the live DB had only 3 handoff records)
 - [x] In-app camera fixed (27 Nov 2026): `vendor/qr-scanner-worker.min.js` was cut off since the first commit, so the live camera never decoded on iPhone/Safari (Android Chrome used its built-in reader). Replaced with the complete qr-scanner 1.4.2 files; added "Scan with photo" backup (phone's own camera → read QR from the photo)
 - [x] Pushed v1.7.2; in-app camera works on the iPhone (Yohan, 30 Nov 2026)
-- [ ] Push v1.8.3 + v1.8.4 (no pallet number on the inbound sticker; FIFO on the pick list)
+- [ ] Push v1.8.3 + v1.8.4 + v1.9.0 (no pallet number on the inbound sticker; FIFO on the pick list; supplier stickers)
 - [ ] Send the Vietnamese quick guide + presentation to the team
 - [x] Pushed v1.8.1 (checked live 30 Nov 2026: sw.js v1.8.1, all 8 warehouses, pick list buttons, no console errors)
 - [ ] Ask Ms Ly the 18 questions (`reference/review-1-dec/Questions for Ms Ly - warehouse process.pdf`), above all: where are CN / EX / HK, is PUR WH separate, pick list on paper or phone
@@ -102,7 +103,7 @@ Waiting on Ms Ly
 - [ ] Info per warehouse (China, France, UAE): contact, inbound docs, locations, pick up, outbound, volume, equipment, stock report, language
 
 To build (in order)
-- [ ] **Supplier stickers** (top priority, 4 Dec 2026): supplier receipt saved as "expected" before the goods arrive → "Stickers for the supplier" PDF (A4 8 per page 105 × 74 mm, 1/N numbering, page 1 = picture instructions in English) + ready-made email text for Purchasing → supplier prints and sticks → warehouse scans on arrival. Phase 2: supplier link for local suppliers with no packing list in advance (they enter cartons per item and print). Waiting on Yohan: who sends the stickers (Purchasing recommended)
+- [ ] Supplier stickers phase 2: supplier link for local suppliers with no packing list in advance (they enter cartons per item and print). Also: mark which receipts had stickers sent (now only counted in `printed.supplierPack`)
 - [ ] Opening stock: label existing stock once per warehouse (count by shelf → "QR in" upload with Location → print → scan shelf); check the flow and simplify
 - [ ] China: (1) free test of the live link by the China team (office Wi-Fi + 4G, company VPN?); (2) if blocked: Hong Kong relay server (~US$10–30/month, no licence); (3) last resort: mainland cloud + ICP licence via Idea L Pack CN
 - [ ] Optional (offered to Yohan 2 Dec 2026): warn when a newer carton is scanned while older stock of the item exists

@@ -328,6 +328,7 @@ table.data.edit .input { min-height: 38px; font-size: 13.5px; }
 .modal-head { display: flex; justify-content: space-between; align-items: center; padding: 16px 18px 12px 22px; border-bottom: 1px solid var(--line); }
 .modal-head h3 { font: 400 22px/1.2 var(--serif); margin: 0; }
 .modal-body { padding: 18px 22px; overflow: auto; display: flex; flex-direction: column; gap: 14px; }
+.modal-body > * { flex-shrink: 0; }
 .modal-foot { padding: 12px 18px; border-top: 1px solid var(--line); display: flex; justify-content: flex-end; align-items: center; gap: 8px; }
 .modal-foot .muted { margin-right: auto; font-size: 13px; }
 .file-drop { border: 1.5px dashed var(--line); border-radius: 10px; padding: 26px; display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center; cursor: pointer; background: var(--soft); }
@@ -501,6 +502,14 @@ table.data.edit .input { min-height: 38px; font-size: 13.5px; }
 .pl-sum b { font-size: 11pt; }
 .doc-foot { display: flex; justify-content: space-between; margin-top: 6mm; font-size: 7.5pt; color: #666; border-top: .25mm solid #ccc; padding-top: 2mm; }
 .void-stamp { border: .8mm solid #b3261e; color: #b3261e; font-weight: 700; padding: 2mm 4mm; margin-bottom: 4mm; text-align: center; letter-spacing: .08em; }
+
+.sp-cover { width: 210mm; min-height: 297mm; padding: 12mm 14mm; break-after: page; }
+.sp-steps { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4mm; margin: 2mm 0 6mm; }
+.sp-step { border: .3mm solid #000; border-radius: 2mm; padding: 3mm; font-size: 8.5pt; line-height: 1.35; }
+.sp-step svg { width: 16mm; height: 16mm; display: block; margin-bottom: 2mm; }
+.sp-step b { display: block; font-size: 10.5pt; margin-bottom: 1mm; }
+.sp-step p { margin: 0; }
+.sp-h { font-size: 11pt; margin: 0 0 2mm; }
 
 #print-root { display: none; }
 

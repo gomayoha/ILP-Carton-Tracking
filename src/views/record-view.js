@@ -4,9 +4,9 @@ import { html, useState, useRef } from '../../vendor/preact-htm.js';
 import { tr } from '../i18n.js';
 import { useStore, getRecord, voidRecord, restoreRecord, deleteRecord, recordsUsingCartonsOf, markPrinted, toast, docNoTaken, confirmReceipt, clearReceipt } from '../store.js';
 import { Icon, Btn, Chip, PageHead, Confirm, Empty, Modal, Field, Input } from '../components.js';
-import { typeName, totals, recordCartons, scanGroups, notation, unitLabel, fmtWO, packingRows, movementBlocks, warehouse, hasReceipt, receiptState, expectedCartonIds, pickProgress } from '../model.js';
+import { typeName, totals, recordCartons, scanGroups, notation, unitLabel, fmtWO, packingRows, movementBlocks, warehouse, hasReceipt, receiptState, expectedCartonIds, pickProgress, supplierStickerRows, supplierEmail } from '../model.js';
 import { fmtDate, fmtDateTime, fmtNum, fmtDec, num, toTSV, copyText, go } from '../util.js';
-import { printLabels, printSlip, printPackingList, printPickList, pickListData, labelHTML } from '../print.js';
+import { printLabels, printSlip, printPackingList, printPickList, pickListData, labelHTML, printSupplierPack } from '../print.js';
 import { parseScan } from '../qr.js';
 import { Scanner, feedback } from './scanner.js';
 import { downloadQrIn, downloadPackingList, downloadStockRows, downloadLabelList, downloadPickList } from '../excel.js';
@@ -53,6 +53,33 @@ function ReceiptModal({ rec, onClose }) {
   </${Modal}>`;
 }
 const clean_ = (v) => String(v ?? '').trim();
+
+// Purchasing sends the stickers to the supplier (Yohan, 4 Dec 2026): 1) save the sticker pack as PDF,
+// 2) copy the ready-made email, attach the PDF, send. The supplier sticks one per carton; we only scan.
+function SupplierModal({ rec, cartons, device, whName, onClose }) {
+  const rows = supplierStickerRows(rec);
+  const mail = supplierEmail(rec, { whName });
+  const copy = async (text, what) => { const ok = await copyText(text); toast(ok ? tr(`${what} copied.`, `Đã sao chép ${what.toLowerCase()}.`) : tr('Could not copy', 'Không sao chép được'), ok ? 'ok' : 'bad'); };
+  const save = () => { printSupplierPack(rec, cartons, device); markPrinted(rec.id, 'supplierPack'); };
+  return html`<${Modal} title=${tr('Send stickers to the supplier', 'Gửi nhãn cho nhà cung cấp')} onClose=${onClose} wide footer=${html`<${Btn} onClick=${onClose}>${tr('Close', 'Đóng')}</${Btn}>`}>
+    <p class="muted">${tr('Purchasing emails the stickers with the PO. The supplier prints them and sticks one on each carton before shipping. When the goods arrive, the warehouse only scans.', 'Bộ phận mua hàng gửi nhãn kèm PO. Nhà cung cấp in và dán một nhãn lên mỗi thùng trước khi giao. Khi hàng đến, kho chỉ cần quét.')}</p>
+    <div class="table-wrap"><table class="data">
+      <thead><tr><th>${tr('Carton no.', 'Số thùng')}</th><th>PO</th><th>${tr('Item code', 'Mã hàng')}</th><th class="r">${tr('Per carton', 'SL/thùng')}</th><th class="r">${tr('Cartons', 'Thùng')}</th><th class="r">${tr('Total', 'Tổng')}</th></tr></thead>
+      <tbody>${rows.map((r) => html`<tr><td>${r.cartonNos}</td><td>${r.po}</td><td class="mono">${r.code}</td><td class="r">${fmtNum(r.perCarton || r.odd)}${r.odd && r.perCarton ? ` + ${fmtNum(r.odd)}` : ''}</td><td class="r b">${r.cartons}</td><td class="r">${fmtNum(r.qty)}</td></tr>`)}</tbody>
+    </table></div>
+    <h4>1 · ${tr('Save the stickers as a PDF', 'Lưu nhãn thành PDF')}</h4>
+    <p class="muted small">${tr('In the print window choose “Save as PDF” as the printer. Page 1 tells the supplier what to do; then A4 sheets, 8 stickers per page (105 × 74 mm).', 'Trong cửa sổ in, chọn máy in “Lưu dưới dạng PDF”. Trang 1 hướng dẫn nhà cung cấp; sau đó là giấy A4, 8 nhãn/trang (105 × 74 mm).')}</p>
+    <${Btn} kind="primary" icon="printer" onClick=${save}>${tr('Save stickers as PDF', 'Lưu nhãn thành PDF')} (${cartons.length})</${Btn}>
+    <h4>2 · ${tr('Email it to the supplier', 'Gửi email cho nhà cung cấp')}</h4>
+    <${Field} label=${tr('Subject', 'Tiêu đề')}><input class="input" readOnly value=${mail.subject} /></${Field}>
+    <${Field} label=${tr('Message', 'Nội dung')}><textarea class="input" rows="12" readOnly value=${mail.body}></textarea></${Field}>
+    <div class="toolbar">
+      <${Btn} icon="copy" onClick=${() => copy(mail.subject, tr('Subject', 'Tiêu đề'))}>${tr('Copy subject', 'Sao chép tiêu đề')}</${Btn}>
+      <${Btn} kind="primary" icon="copy" onClick=${() => copy(mail.body, tr('Message', 'Nội dung'))}>${tr('Copy message', 'Sao chép nội dung')}</${Btn}>
+    </div>
+    <p class="muted small">${tr('Attach the PDF, add your name and send it in the same email thread as the PO.', 'Đính kèm file PDF, ký tên và gửi trong cùng luồng email với PO.')}</p>
+  </${Modal}>`;
+}
 
 export function RecordView({ id }) {
   const s = useStore();
@@ -118,6 +145,7 @@ export function RecordView({ id }) {
 
     <div class="toolbar">
       ${rc && !voided && html`<${Btn} kind=${rc.status === 'received' ? '' : 'primary'} icon="scan" onClick=${() => setConfirm('receipt')}>${rc.status === 'received' ? tr('Recount / edit receipt', 'Đếm lại / sửa xác nhận') : tr('Confirm receipt (warehouse)', 'Xác nhận nhận hàng (kho)')}</${Btn}>`}
+      ${isIn && cartons.length > 0 && !voided && html`<${Btn} kind=${rc && rc.status === 'received' ? '' : 'primary'} icon="upload" onClick=${() => setConfirm('supplier')}>${tr('Stickers for the supplier', 'Nhãn gửi nhà cung cấp')}</${Btn}>`}
       ${cartons.length > 0 && html`<${Btn} kind="primary" icon="printer" onClick=${() => doPrintLabels(cartons)} disabled=${voided}>${tr('Print all labels', 'In tất cả nhãn')} (${cartons.length})</${Btn}>`}
       ${!isPut && html`<${Btn} icon="file" onClick=${doPrintDoc}>${isShip ? tr('Print packing list', 'In packing list') : tr('Print slip', 'In phiếu')}</${Btn}>`}
       ${isShip && (rec.pick || []).length > 0 && html`<${Btn} icon="printer" onClick=${() => printPickList(rec)}>${tr('Print pick list', 'In danh sách lấy hàng')}</${Btn}>
@@ -202,6 +230,7 @@ export function RecordView({ id }) {
       message=${tr(`${rec.docNo} will be erased completely and cannot be restored. Use Void instead if you want to keep the history.`, `${rec.docNo} sẽ bị xóa hoàn toàn và không thể khôi phục. Nếu muốn giữ lịch sử, hãy dùng Hủy phiếu.`) + (recordsUsingCartonsOf(rec.id).length ? ' ' + tr(`Warning: ${recordsUsingCartonsOf(rec.id).map((r) => r.docNo).join(', ')} scanned cartons from this record and will lose their carton details.`, `Cảnh báo: ${recordsUsingCartonsOf(rec.id).map((r) => r.docNo).join(', ')} đã quét thùng của chứng từ này và sẽ mất thông tin thùng.`) : '')}
       onConfirm=${() => { deleteRecord(rec.id); toast(tr('Record deleted.', 'Đã xóa chứng từ.')); go('/records'); }} onClose=${() => setConfirm(null)} />`}
     ${confirm === 'receipt' && html`<${ReceiptModal} rec=${rec} onClose=${() => setConfirm(null)} />`}
+    ${confirm === 'supplier' && html`<${SupplierModal} rec=${rec} cartons=${cartons} device=${s.device} whName=${wh(rec.toWh)} onClose=${() => setConfirm(null)} />`}
     ${confirm === 'void' && html`<${Confirm} title=${tr('Void this record?', 'Hủy chứng từ này?')} danger withReason confirmLabel=${tr('Void record', 'Hủy chứng từ')}
       message=${tr('The record stays in the system marked VOID (nothing is deleted). Its carton labels will show as voided when scanned. You can restore it later.', 'Chứng từ vẫn được giữ lại và đánh dấu ĐÃ HỦY (không xóa). Nhãn thùng sẽ báo đã hủy khi quét. Có thể khôi phục sau.')}
       onConfirm=${(reason) => { voidRecord(rec.id, reason); toast(tr('Record voided.', 'Đã hủy chứng từ.')); }} onClose=${() => setConfirm(null)} />`}
