@@ -62,6 +62,7 @@ Read this before changing anything.
 All warehouses of the group: China, Vietnam, France, UAE. Every operator scans the carton QR for each transaction: inbound, storage, pick up, outbound. Ms Ly (warehouse manager) defines the process; Yohan builds the tool. Review on Tue 1 Dec 2026. Built: inbound (production handoff + supplier receipt), transfer, outbound (shipment). Not built yet: storage locations, pick up. Ms Ly (25 Nov 2026): go live in **France, Vietnam and China**; UAE uses the same system later — today an outside logistics company runs the UAE warehouse. Risks: Google/Firebase blocked in mainland China, Spark quota, Chinese/French UI.
 
 ## Tracker (keep this up to date every session — Yohan relies on it)
+Priority from 4 Dec 2026 (Yohan, after talking to the boss: "focus on what we lack, not what we have"): (1) **suppliers stick our QR on every carton before shipping** — the warehouse cannot label goods itself; (2) everything in every warehouse has a QR (existing stock labelled once); (3) every warehouse, China included (paid options OK). Packing list and pick list are done; don't add to them unless asked. Visual board: private artifact "QR Project Roadmap" (source `reference/roadmap/QR Project Roadmap.html`, git-ignored) — update it with this tracker every session.
 Done
 - [x] Supplier receipt: upload Excel (supplier packing list, Ms Ly's stock-in template, delivery packing list) → 1 sticker per carton → scan to confirm (25 Nov 2026)
 - [x] 100 × 55 mm sticker default; TOTAL / ODD on the slip only
@@ -101,10 +102,12 @@ Waiting on Ms Ly
 - [ ] Info per warehouse (China, France, UAE): contact, inbound docs, locations, pick up, outbound, volume, equipment, stock report, language
 
 To build (in order)
+- [ ] **Supplier stickers** (top priority, 4 Dec 2026): supplier receipt saved as "expected" before the goods arrive → "Stickers for the supplier" PDF (A4 8 per page 105 × 74 mm, 1/N numbering, page 1 = picture instructions in English) + ready-made email text for Purchasing → supplier prints and sticks → warehouse scans on arrival. Phase 2: supplier link for local suppliers with no packing list in advance (they enter cartons per item and print). Waiting on Yohan: who sends the stickers (Purchasing recommended)
+- [ ] Opening stock: label existing stock once per warehouse (count by shelf → "QR in" upload with Location → print → scan shelf); check the flow and simplify
+- [ ] China: (1) free test of the live link by the China team (office Wi-Fi + 4G, company VPN?); (2) if blocked: Hong Kong relay server (~US$10–30/month, no licence); (3) last resort: mainland cloud + ICP licence via Idea L Pack CN
 - [ ] Optional (offered to Yohan 2 Dec 2026): warn when a newer carton is scanned while older stock of the item exists
 - [ ] FIFO by production date for chemicals (after the review; Ms Ly asked not to mention it to the boss)
 - [ ] Warn before saving a record with ~3,000+ scanned cartons (Firestore 1 MB per document ≈ 4,000 scans); suggest splitting
-- [ ] China access: Google/Firebase is blocked in mainland China — find a solution (e.g. a China-reachable host/proxy or a separate backend) before China goes live; put it on the 1 Dec review as a risk with a date
 - [ ] Set a Firebase budget alert (~$5) if the project ever moves to the pay-as-you-go plan. Storage answer for the review (25 Nov 2026): free Spark plan is enough (1 save per record, not per carton; ~100–300 MB/year)
 - [ ] Review pack for Tue 1 Dec 2026 — deck made 29 Nov (private artifact, 13 slides, go-live dates left as [date] for Ms Ly to agree) + Yohan's private study guide (artifact): what is built, gaps, risks (China network, quota, IT approval, languages), go-live date per country
 - [ ] Later: pallet QR (scan one pallet = all its cartons). (Chinese / French screens not needed — Ms Ly: English everywhere.)
