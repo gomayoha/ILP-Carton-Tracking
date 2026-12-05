@@ -44,6 +44,22 @@ Read this before changing anything.
 - Demo data: Home → "Load sample" (slip 0001955 + packing list IDE0004000 — the acceptance test; customer name anonymised because the repo is public).
 - Theme follows https://gomayoha.github.io/ILP-Production-monthly-report/ (sage/stone/sand/black, Montserrat; Source Serif 4 for titles because Libre Baskerville has no Vietnamese glyphs). Lead dashboards with a positive number.
 
+## Warehouse terms (check before saying "they don't have X")
+The warehouse writes in Vietnamese shorthand, so an English search misses things. Search these too, then check the app (`grep` in `src/`) before saying something is missing.
+| Term | Meaning | Where we saw it | In the app |
+|---|---|---|---|
+| **PNK** (Phiếu nhập kho) | Goods received note (GRN), numbered (PNK0004933) | Every "In" row of the stock reports | `noteNo` on handoff / supplier receipt / transfer (receiving side) |
+| **PXK** (Phiếu xuất kho) | Goods issue / delivery note, numbered (PXK0001717) | Every "Out" row | `noteNo` on shipment, `outNoteNo` on transfer |
+| **GR nn.yyyy** | Request number on stock going **out** (column "Shipping Docs"; mostly raw material issued to Production "for cutting", also QC sorting "Request No"). **Not** a GRN, not only QC hold. Exact meaning not yet confirmed by Ms Ly | Raw Material WH PRINT (≈2,300 rows), PRINT sheet, QC sorting | Not stored |
+| **Phiếu Giao Nhận Thành Phẩm** | Production → warehouse handoff slip (Số 0001955) | Paper form | Handoff record |
+| **T** | Cartons: `34T(100)` = 34 cartons × 100 | Slips, stock reports | `model.js` notation |
+| **Mer / Pur** | Merchandising team / Purchasing team | Ms Ly's sheets | — |
+| **POVN- / IDE…** | Our PO to Print / customer order-invoice no. | Trading report, Mer Excel | `extRef` / pick list |
+
+**Stock reports:** Ms Ly writes them and emails the warehouse team ("Print stock dd/mm/yyyy": STOCK REPORT Print + Trading = finished product; Raw Material WH PRINT = materials, sheet "Database": SKU, Name, Supplier, Quantity, UOM, Status In/Out, Date, Shipping Docs, Remark, expiry, Delivery note Number). Until 5 Dec 2026 they reached Yohan only by forwarding; from then on she is asked to copy Yohan. Latest copies (4 Dec 2026) are in `~/Desktop/Download/`; the Sep copies in `reference/`.
+
+**Lesson (5 Dec 2026):** Claude said "she has no GRN" (missed PNK), guessed "GR = QC hold" (wrong: mostly stock-out requests) and said "the app has no PNK field" (it has, since the start). Before any "missing / not done" claim: search the Vietnamese term and the code first, and say how sure you are.
+
 ## Open questions for Yohan (ask one at a time, when relevant)
 1. "Pur" = Purchasing (Ms Ly, 25 Nov 2026), so "PUR WH" likely means the warehouse receiving purchased goods — confirm. Ms Ly asked for a live demo meeting (stock in → stickers → stock out).
 2. Label printer and stock actually available (thermal model/size or A4 sticker sheets).
@@ -99,6 +115,9 @@ Waiting on Yohan
 Waiting on Ms Ly
 - [ ] Raw materials (VN): stock-in works (1 line = 1 QR, units Cái / Lọ / Cuộn read from the delivery note). Still open: issuing raw materials to Production — how it is done today (asked 25 Nov 2026)
 - [ ] Info per warehouse (China, France, UAE): contact, inbound docs, locations, pick up, outbound, volume, equipment, stock report, language
+- [ ] What does "GR nn.yyyy" mean (column "Shipping Docs" on stock-out rows, mostly raw material issued to Production)? Should the app store it when stock goes out? (found 5 Dec 2026)
+- [ ] PNK / PXK numbers: the app already has the fields (typed in). Does the warehouse want to keep typing the number from their own system, or should the app number them? (5 Dec 2026)
+- [ ] Copy Yohan directly on the stock reports (product + raw materials) — Yohan's father asked her by email, 5 Dec 2026
 
 To build (in order)
 - [ ] Optional (offered to Yohan 2 Dec 2026): warn when a newer carton is scanned while older stock of the item exists
@@ -110,4 +129,4 @@ To build (in order)
 - [ ] Later: pallet QR (scan one pallet = all its cartons). (Chinese / French screens not needed — Ms Ly: English everywhere.)
 
 ## Later (designed for, not built)
-In/Out/Rejected stock balances, warehouse locations (vị trí), QC hold/release (GR numbers), confirmation stages, per-person accounts, archiving records older than N months from the in-memory list.
+In/Out/Rejected stock balances, warehouse locations (vị trí), QC hold/release (QC sorting sheet, "Request No" = GR number), confirmation stages, per-person accounts, archiving records older than N months from the in-memory list.
