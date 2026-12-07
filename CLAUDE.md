@@ -60,6 +60,20 @@ The warehouse writes in Vietnamese shorthand, so an English search misses things
 
 **Lesson (5 Dec 2026):** Claude said "she has no GRN" (missed PNK), guessed "GR = QC hold" (wrong: mostly stock-out requests) and said "the app has no PNK field" (it has, since the start). Before any "missing / not done" claim: search the Vietnamese term and the code first, and say how sure you are.
 
+## Ms Ly's answers (7 Dec 2026, "Answers QR Tracking - Warehouse process questions.xlsx")
+One column per warehouse (VN / FR / CN-EX-HK / UAE). Contact names: private memory only. Blue "please confirm" text (FR, CN, UAE contacts; FR sources; FR stickers) was left unchanged = not corrected.
+- **Stored:** VN finished goods + raw materials; FR, CN, UAE finished goods only → raw materials are a Vietnam-only topic.
+- **Comes from:** VN suppliers + Pack CN; FR Halama, Pack CN, Print; CN suppliers; UAE Pack CN → **Pack CN feeds VN, FR and UAE**.
+- **Document:** PDF before arrival everywhere (CN also Excel); VN also paper with the goods.
+- **Receiving today:** count cartons, enter in Excel (VN, FR, CN; UAE blank).
+- **Locations:** VN and CN `A0303`; FR `A. 1. 1` (so naming is NOT the same everywhere; the app stores what is typed/scanned, but the shelf-label range only expands A.1.1-A.9.6 style).
+- **Stock count:** VN finished goods random monthly, raw materials monthly; FR after each shipment; CN yearly.
+- **Shipment request:** Merchandising, Excel (all). **Picking:** VN print packing list with inventory stock; CN print packing list with locations; FR / UAE blank. **Same cartons out**, packing list + invoice (all).
+- **Raw materials to Production (VN):** paper request, issued by a Production member, approved by the Production Manager, recorded in the materials report. Full or partial units depending on the plan; leftovers come back with a paper request (item code + qty) and the goods. Likely = the "GR nn.yyyy" numbers on Out rows (to confirm).
+- **Stickers:** VN roll 55 × 100 mm; FR A4 8 per sheet 105 × 74 mm; CN roll (size not given). **Wi-Fi on the floor: VN none**; others blank.
+- **Not answered:** Q13 volume, Q16 suppliers (whole rows empty), France picking, most UAE cells, "Material types" sheet. From the reports (Jan–Nov 2026, item lines, not cartons; the Trading CARTONS column is empty): raw materials ≈17 in / 18 out lines a week, 995 item codes, 67 suppliers (top 8 ≈ 74 % of receipts), units sheet / kg / piece / roll / box / litre; Print ≈12 in / 37 out; Trading ≈24 in / 29 out (in = mostly "transfer from print").
+- The "2 Raw Material WH PRINT 04-12-2026.xlsx" she sent is identical to the 4 Dec copy.
+
 ## Open questions for Yohan (ask one at a time, when relevant)
 1. "Pur" = Purchasing (Ms Ly, 25 Nov 2026), so "PUR WH" likely means the warehouse receiving purchased goods — confirm. Ms Ly asked for a live demo meeting (stock in → stickers → stock out).
 2. Label printer and stock actually available (thermal model/size or A4 sticker sheets).
@@ -113,7 +127,8 @@ Waiting on Yohan
 - [ ] Switch on login mode before real POs go in
 
 Waiting on Ms Ly
-- [ ] Raw materials (VN): stock-in works (1 line = 1 QR, units Cái / Lọ / Cuộn read from the delivery note). Still open: issuing raw materials to Production — how it is done today (asked 25 Nov 2026)
+- [x] Raw materials (VN): how they are issued to Production — answered 7 Dec 2026 (see "Ms Ly's answers")
+- [ ] Still blank after 7 Dec answers: Q13 volume, Q16 suppliers (can be filled from the reports — ask her only to confirm), France picking, UAE, Wi-Fi in FR / CN, CN sticker size, confirm FR / CN / UAE contacts
 - [ ] Info per warehouse (China, France, UAE): contact, inbound docs, locations, pick up, outbound, volume, equipment, stock report, language
 - [ ] What does "GR nn.yyyy" mean (column "Shipping Docs" on stock-out rows, mostly raw material issued to Production)? Should the app store it when stock goes out? (found 5 Dec 2026)
 - [ ] PNK / PXK numbers: the app already has the fields (typed in). Does the warehouse want to keep typing the number from their own system, or should the app number them? (5 Dec 2026)
