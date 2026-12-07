@@ -70,7 +70,7 @@ One column per warehouse (VN / FR / CN-EX-HK / UAE). Contact names: private memo
 - **Stock count:** VN finished goods random monthly, raw materials monthly; FR after each shipment; CN yearly.
 - **Shipment request:** Merchandising, Excel (all). **Picking:** VN print packing list with inventory stock; CN print packing list with locations; FR / UAE blank. **Same cartons out**, packing list + invoice (all).
 - **Raw materials to Production (VN):** paper request, issued by a Production member, approved by the Production Manager, recorded in the materials report. Full or partial units depending on the plan; leftovers come back with a paper request (item code + qty) and the goods. Likely = the "GR nn.yyyy" numbers on Out rows (to confirm).
-- **Stickers:** VN roll 55 × 100 mm; FR A4 8 per sheet 105 × 74 mm; CN roll (size not given). **Wi-Fi on the floor: VN none**; others blank.
+- **Stickers:** VN roll 55 × 100 mm; FR A4 8 per sheet 105 × 74 mm; CN roll (size not given). **Wi-Fi on the floor: VN none** — only for now (Yohan, 7 Dec 2026: the factory is relocating; Wi-Fi will be installed). The app's offline queue covers the gap, so it is not a blocker; others blank.
 - **Not answered:** Q13 volume, Q16 suppliers (whole rows empty), France picking, most UAE cells, "Material types" sheet. From the reports (Jan–Nov 2026, item lines, not cartons; the Trading CARTONS column is empty): raw materials ≈17 in / 18 out lines a week, 995 item codes, 67 suppliers (top 8 ≈ 74 % of receipts), units sheet / kg / piece / roll / box / litre; Print ≈12 in / 37 out; Trading ≈24 in / 29 out (in = mostly "transfer from print").
 - The "2 Raw Material WH PRINT 04-12-2026.xlsx" she sent is identical to the 4 Dec copy.
 
@@ -109,6 +109,7 @@ Done
 - [x] Pick up: on a shipment, upload the delivery packing list as a pick list (`rec.pick`, `pickProgress`); scanning warns on items not on the list / too many; the shipment page shows short / complete (25 Nov 2026)
 
 Waiting on Yohan
+- [ ] Send Ms Ly the final process: 7 workflow PNGs (overview, goods in, put away, ship, move between warehouses, stock count, raw materials) + email with 8 questions, in `reference/process-7-dec/` (made 7 Dec 2026; source `workflows.html`, render with headless Chrome `?s=0…6`). Questions: GR number, raw material sticker unit, Pack CN labelling at source, PNK/PXK numbering, A0303 meaning, CN sticker size, FR picking, date to label existing stock
 - [x] Pushed v1.7.0 (live 27 Nov 2026)
 - [x] Published the new `firestore.rules` in the Firebase console (27 Nov 2026, 12:52; the live rules only allowed handoff/transfer/shipment, so supplier receipts and put-aways could not save to the shared database; the live DB had only 3 handoff records)
 - [x] In-app camera fixed (27 Nov 2026): `vendor/qr-scanner-worker.min.js` was cut off since the first commit, so the live camera never decoded on iPhone/Safari (Android Chrome used its built-in reader). Replaced with the complete qr-scanner 1.4.2 files; added "Scan with photo" backup (phone's own camera → read QR from the photo)
@@ -135,6 +136,9 @@ Waiting on Ms Ly
 - [ ] Copy Yohan directly on the stock reports (product + raw materials) — Yohan's father asked her by email, 5 Dec 2026
 
 To build (in order)
+- [ ] Stock count screen (workflow 5: scan shelf → missing / extra / wrong shelf → count report). Needs no answers
+- [ ] Raw materials issue to Production + leftover returns (workflow 6, Vietnam only; reuse opened-carton logic). Waits on Q1 (GR number) and Q2 (sticker unit)
+- [ ] Shelf-label ranges for A0303-style names (waits on Q5)
 - [ ] Optional (offered to Yohan 2 Dec 2026): warn when a newer carton is scanned while older stock of the item exists
 - [ ] FIFO by production date for chemicals (after the review; Ms Ly asked not to mention it to the boss)
 - [ ] Warn before saving a record with ~3,000+ scanned cartons (Firestore 1 MB per document ≈ 4,000 scans); suggest splitting
