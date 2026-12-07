@@ -3,7 +3,7 @@
 
 import { tr, bi } from './i18n.js';
 import { qrSvg, cartonPayload, recordPayload, locationPayload } from './qr.js';
-import { recordCartons, packingRows, totals, notation, fmtWO, unitLabel, warehouse, scanGroups, typeName, FSC, pickPlan, currentStock, locLabel } from './model.js';
+import { recordCartons, packingRows, totals, notation, fmtWO, unitLabel, warehouse, scanGroups, typeName, FSC, pickPlan, currentStock, locLabel, supplierStickerRows } from './model.js';
 import { fmtDate, fmtNum, fmtDec, num, round } from './util.js';
 import { state } from './store.js';
 
@@ -73,7 +73,7 @@ export function labelHTML(carton, rec, preset, opts = {}) {
     rows = [
       row('REFERENCE (MÃ):', [carton.code, carton.ref].filter(Boolean).join(' / '), 'ref'),
       inbound
-        ? `<div class="lb-row two"><span class="lb-k">DATE (NGÀY):</span><span class="lb-v d">${esc(fmtDate(rec.date))}</span><span class="lb-k w">PO:</span><span class="lb-v">${esc(carton.po)}</span></div>`
+        ? `<div class="lb-row two"><span class="lb-k">DATE (NGÀY):</span><span class="lb-v d">${esc(fmtDate(rec.date))}</span><span class="lb-k w">PO:</span><span class="lb-v">${esc(carton.po || rec.extRef)}</span></div>`
         : `<div class="lb-row two"><span class="lb-k">DATE (NGÀY):</span><span class="lb-v d">${esc(fmtDate(rec.date))}</span><span class="lb-k w">W/O:</span><span class="lb-v">${esc(wo)}</span></div>`,
       `<div class="lb-row big"><span class="lb-k">QUANTITY (SỐ LƯỢNG):</span><span class="lb-v">${esc(qtyOne)}${carton.isPartial ? ' <em>LẺ · PARTIAL</em>' : ''}</span></div>`,
       row('GROSS.W (KL TỔNG):', kg(carton.gw)),
@@ -296,14 +296,17 @@ export const printPickList = (rec) => printDoc(pickListHTML(rec), '@page { size:
 
 // ── Print trigger ───────────────────────────────────────────────────────────
 
-export async function printDoc(html, pageCss) {
+// `title` (optional) names the file when the person picks "Save as PDF" in the print dialog.
+export async function printDoc(html, pageCss, title) {
   const root = document.getElementById('print-root');
   const style = document.getElementById('page-style');
   root.innerHTML = html;
   style.textContent = pageCss;
   await Promise.all([...root.querySelectorAll('img')].map((img) => img.complete ? null : new Promise((r) => { img.onload = img.onerror = r; })));
   await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-  const cleanup = () => { root.innerHTML = ''; style.textContent = ''; window.removeEventListener('afterprint', cleanup); };
+  const oldTitle = document.title;
+  if (title) document.title = title;
+  const cleanup = () => { root.innerHTML = ''; style.textContent = ''; document.title = oldTitle; window.removeEventListener('afterprint', cleanup); };
   window.addEventListener('afterprint', cleanup);
   window.print();
 }
@@ -326,6 +329,62 @@ export function printLocationLabels(locs, device) {
     return printDoc(pages.join(''), '@page { size: A4 portrait; margin: 0; }');
   }
   return printDoc(labels.map((l) => `<div class="label-page">${l}</div>`).join(''), `@page { size: ${p.w}mm ${p.h}mm; margin: 0; }`);
+}
+
+// ── Supplier sticker pack (4 Dec 2026) ──────────────────────────────────────
+// Purchasing emails this PDF to the supplier with the PO. Page 1 = what to do + which carton numbers
+// belong to which item; then A4 sticker sheets, 8 per page (105 × 74 mm), printable on any office
+// printer, whatever label size this device normally uses. The supplier sticks one per carton.
+const ICONS = {
+  print: '<svg viewBox="0 0 64 64"><rect x="14" y="6" width="36" height="50" rx="2" fill="#fff" stroke="#000" stroke-width="2.5"/>' + [0, 1, 2, 3].map((r) => [0, 1].map((c) => `<rect x="${18 + c * 15}" y="${10 + r * 11.2}" width="13" height="9.4" fill="#cfe0c6" stroke="#000" stroke-width="1.2"/>`).join('')).join('') + '<text x="32" y="63" font-size="8" font-weight="700" text-anchor="middle">100%</text></svg>',
+  stick: '<svg viewBox="0 0 64 64"><path d="M8 22 L30 12 L56 20 L34 31 Z" fill="#e8dccb" stroke="#000" stroke-width="2"/><path d="M8 22 L34 31 L34 58 L8 48 Z" fill="#d5c3a8" stroke="#000" stroke-width="2"/><path d="M34 31 L56 20 L56 47 L34 58 Z" fill="#c4b08f" stroke="#000" stroke-width="2"/><path d="M13 31 L28 36.5 L28 47 L13 41.5 Z" fill="#fff" stroke="#000" stroke-width="1.5"/><rect x="21" y="38" width="5" height="5" fill="#000" transform="skewY(20)" transform-origin="21 38"/></svg>',
+  one: '<svg viewBox="0 0 64 64"><rect x="6" y="18" width="22" height="16" fill="#fff" stroke="#000" stroke-width="2"/><rect x="36" y="14" width="24" height="24" fill="#d5c3a8" stroke="#000" stroke-width="2"/><path d="M29 26 H35" stroke="#000" stroke-width="2.5"/><text x="32" y="54" font-size="11" font-weight="800" text-anchor="middle">1 = 1</text></svg>',
+  tell: '<svg viewBox="0 0 64 64"><rect x="8" y="16" width="48" height="32" rx="2" fill="#fff" stroke="#000" stroke-width="2.5"/><path d="M8 18 L32 36 L56 18" fill="none" stroke="#000" stroke-width="2.5"/><circle cx="52" cy="16" r="9" fill="#b3261e"/><text x="52" y="20.5" font-size="13" font-weight="800" fill="#fff" text-anchor="middle">!</text></svg>',
+};
+
+export function supplierPackHTML(rec, cartons, opts = {}) {
+  const preset = 'a4-8';
+  const { html: sheets } = labelsPage(cartons, rec, preset, opts);
+  const rows = supplierStickerRows(rec);
+  const to = warehouse(state.settings, rec.toWh);
+  const pos = [...new Set(rows.map((r) => r.po).filter(Boolean))].join(', ');
+  const pages = Math.ceil(cartons.length / 8);
+  const steps = [
+    ['print', 'Print at 100%', 'A4 sticker sheet, 8 per page (105 × 74 mm). Plain paper + clear tape also works. Do not choose “fit to page”.'],
+    ['stick', 'One on each carton', 'On the side of the carton, flat, not over a fold or the tape. Item code and quantity must match what is inside.'],
+    ['one', 'Never copy a sticker', 'Every QR is unique. Do not photocopy a sticker or use it twice. Carton numbers run 1 to ' + cartons.length + '.'],
+    ['tell', 'Changes? Tell us first', 'If the number of cartons or the quantity per carton changes, tell our Purchasing team before shipping. We send new stickers.'],
+  ];
+  const body = rows.map((r) => `<tr><td class="c b">${esc(r.cartonNos)}</td><td>${esc(r.po)}</td><td class="mono">${esc(r.code)}<small>${esc(r.ref)}</small></td><td>${esc(r.desc)}</td>
+    <td class="r">${fmtNum(r.perCarton || r.odd)}${r.odd && r.perCarton ? `<small>last carton ${fmtNum(r.odd)}</small>` : ''}</td><td class="r b">${r.cartons}</td><td class="r">${fmtNum(r.qty)}</td></tr>`).join('');
+  const cover = `<div class="doc sp-cover">
+    <header class="doc-head">
+      <img src="${LOGO}" alt="Idea L Pack" class="doc-logo">
+      <div class="doc-title"><h1>CARTON STICKERS</h1><h2>PLEASE STICK ONE ON EACH CARTON BEFORE SHIPPING</h2></div>
+      <div class="doc-no"><span>PO</span><b>${esc(pos || rec.docNo)}</b><span>${fmtDate(rec.date)}</span></div>
+    </header>
+    <div class="doc-meta">
+      <div><span>Supplier</span><b>${esc(rec.supplier || '—')}</b></div>
+      <div><span>Deliver to</span><b>${esc(to.name || rec.toWh)}</b></div>
+      <div><span>Stickers</span><b>${cartons.length} stickers · ${pages} A4 page${pages === 1 ? '' : 's'}</b></div>
+    </div>
+    <div class="sp-steps">${steps.map(([icon, h, p], i) => `<div class="sp-step">${ICONS[icon]}<b>${i + 1}. ${h}</b><p>${p}</p></div>`).join('')}</div>
+    <h3 class="sp-h">Which cartons are which</h3>
+    <table class="doc-table">
+      <thead><tr><th class="c">Carton no.</th><th>PO</th><th>Item code<small>Customer ref</small></th><th>Description</th><th class="r">Qty per carton</th><th class="r">Cartons</th><th class="r">Total qty</th></tr></thead>
+      <tbody>${body}</tbody>
+      <tfoot><tr><td colspan="5" class="r">Total</td><td class="r b">${cartons.length}</td><td class="r">${fmtNum(rows.reduce((s, r) => s + r.qty, 0))}</td></tr></tfoot>
+    </table>
+    <p class="doc-note">On arrival our warehouse scans every sticker: this confirms the delivery carton by carton. Thank you for your help.</p>
+    <footer class="doc-foot"><span>IDEA L PACK · Carton stickers · ${esc(rec.docNo)}</span><span>Printed ${new Date().toLocaleString('en-GB')}</span></footer>
+  </div>`;
+  return cover + sheets;
+}
+
+export function printSupplierPack(rec, cartons, device) {
+  const pos = [...new Set(supplierStickerRows(rec).map((r) => r.po).filter(Boolean))].join(' ');
+  const name = ['Carton stickers', pos || rec.docNo, rec.supplier].filter(Boolean).join(' - ').replace(/[\\/:*?"<>|]+/g, ' ');
+  return printDoc(supplierPackHTML(rec, cartons, { qrMode: device.qrMode, showLogo: device.showLogo }), '@page { size: A4 portrait; margin: 0; }', name);
 }
 
 export const printSlip = (rec) => printDoc(slipHTML(rec), '@page { size: A4 portrait; margin: 10mm; }');

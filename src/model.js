@@ -859,6 +859,52 @@ export function docNumber(text) {
   return '';
 }
 
+// ── Supplier sticker pack (4 Dec 2026) ──────────────────────────────────────
+// Purchasing sends our carton stickers to the supplier with the PO; the supplier prints them and sticks
+// one on each carton before shipping, so the warehouse only scans on arrival. One row per line, with the
+// carton numbers (1…N across the list) that belong to it.
+export function supplierStickerRows(rec) {
+  const rows = [];
+  const byLn = new Map();
+  for (const c of recordCartons(rec)) {
+    let r = byLn.get(c.ln);
+    if (!r) {
+      r = { ln: c.ln, code: c.code, ref: c.ref || '', desc: c.desc || '', po: clean(c.po) || clean(rec.extRef), unit: c.unit, from: c.n, to: c.n, cartons: 0, qty: 0, perCarton: 0, odd: 0 };
+      byLn.set(c.ln, r); rows.push(r);
+    }
+    r.to = c.n; r.cartons++; r.qty += num(c.qty);
+    if (c.isPartial) r.odd = num(c.qty); else r.perCarton = num(c.qty);
+  }
+  return rows.map((r) => ({ ...r, qty: round(r.qty, 3), cartonNos: r.from === r.to ? String(r.from) : `${r.from}–${r.to}` }));
+}
+
+// The email Purchasing sends with the sticker PDF (plain text, ready to paste).
+export function supplierEmail(rec, { whName = '' } = {}) {
+  const rows = supplierStickerRows(rec);
+  const pos = [...new Set(rows.map((r) => r.po).filter(Boolean))];
+  const po = pos.join(', ') || clean(rec.docNo);
+  const cartons = rows.reduce((s, r) => s + r.cartons, 0);
+  const subject = `Carton stickers for PO ${po}: please stick one on each carton before shipping`;
+  const body = [
+    `Dear ${clean(rec.supplier) || 'Sir or Madam'},`,
+    '',
+    `Please find attached the carton stickers for PO ${po}: ${cartons} carton${cartons === 1 ? '' : 's'}${whName ? `, delivery to ${whName}` : ''}.`,
+    '',
+    'Before shipping, please:',
+    '1. Print the PDF at 100% (actual size) on A4 sticker sheets, 8 per page (105 × 74 mm). Plain paper and clear tape also work.',
+    '2. Stick one sticker on the side of each carton, flat and not over a fold. The item code and quantity on the sticker must match what is inside.',
+    '3. Every sticker is unique: please do not copy a sticker or use it twice.',
+    '4. If the number of cartons or the quantity per carton changes, please tell us before shipping and we will send new stickers.',
+    '',
+    'Page 1 of the PDF shows which carton numbers belong to which item.',
+    '',
+    'Thank you.',
+    '',
+    'Best regards,',
+  ].join('\n');
+  return { subject, body, po, cartons };
+}
+
 // One receipt as Ms Ly's "QR in" sheet (the list just received): one row per line.
 export function qrInRows(rec, { whName = (c) => c } = {}) {
   return (rec.lines || []).filter((l) => num(l.qty) > 0).map((l) => [
