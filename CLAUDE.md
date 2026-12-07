@@ -106,15 +106,16 @@ Done
 - [x] Ms Ly's "test delivery 26.11.2026.xlsx" (30 Nov 2026) = Mer's delivery schedule (PO DATE, SO number, PO REF., COMPONENT CODE, INTERNAL REF., Balance, ETD confirm before, Confirm ETD buyer, Place ship, Deliveried, Customer confirm), one row per order, several places. Reader: lines marked Completed are left out (with a note), buyer ETD wins over "ETD confirm before", the same item on two POs = one pick row with both POs. Tested on her file: 9 rows → 2 Completed left out → 6 items, 43,462 pcs. v1.8.2
 - [x] FIFO written on the pick list (Ms Ly, 2 Dec 2026): printed pick list titled "PICK LIST · FIFO", FIFO box (EN + VN), column "Stock-in date (FIFO)"; rows grouped by item, oldest stock-in date first, then shelf (was shelf order); same in the Excel pick list and on screen. Scanning a newer carton is still allowed (no warning yet). v1.8.4
 - [x] Vietnamese quick guide + Vietnamese presentation (phone screens in Vietnamese) in `reference/review-1-dec/` (2 Dec 2026)
+- [x] **Stock count** (workflow 5, 7 Dec 2026, v1.9.1): Stock page / Home / New menu → "Stock count" (`#/new/count`). A count is a `putaway` record with `count: true` (no Firestore rules change): scan the shelf, then every carton on it; live panel = expected / found / missing / extra, each extra says where the system had it (other shelf, no shelf, other warehouse, not in stock). Saving puts the scanned cartons on the shelf (wrong shelf fixed by the same scan); missing cartons are only reported, they stay in stock until found. Result kept on the record (`countResult`, snapshot) and shown on its page; "Save & count next shelf"; Records filter "Stock count". `shelfCount` in model.js, 6 tests (110 green). Not yet: count report Excel, counting a whole rack in one go
 - [x] Pick up: on a shipment, upload the delivery packing list as a pick list (`rec.pick`, `pickProgress`); scanning warns on items not on the list / too many; the shipment page shows short / complete (25 Nov 2026)
 
 Waiting on Yohan
-- [ ] Send Ms Ly the email (plain text, written in chat 7 Dec: short overview of the 6 workflows for the people on copy, no deadline, "as soon as possible") + `reference/process-7-dec/Warehouse process - 7 workflows.pdf` (one page per workflow; PNGs and source `workflows.html` alongside) + `QR Tracking - last questions (7 Dec 2026).xlsx` (8 questions, yellow cells, drop-downs: GR number, raw material sticker unit, Pack CN labelling at source, PNK/PXK numbering, A0303 meaning, CN sticker size, FR picking, date to label existing stock; plus confirm the volume / supplier figures)
+- [x] Sent Ms Ly the email (7 Dec 2026, team on copy; plain text, written in chat 7 Dec: short overview of the 6 workflows for the people on copy, no deadline, "as soon as possible") + `reference/process-7-dec/Warehouse process - 7 workflows.pdf` (one page per workflow; PNGs and source `workflows.html` alongside) + `QR Tracking - last questions (7 Dec 2026).xlsx` (8 questions, yellow cells, drop-downs: GR number, raw material sticker unit, Pack CN labelling at source, PNK/PXK numbering, A0303 meaning, CN sticker size, FR picking, date to label existing stock; plus confirm the volume / supplier figures)
 - [x] Pushed v1.7.0 (live 27 Nov 2026)
 - [x] Published the new `firestore.rules` in the Firebase console (27 Nov 2026, 12:52; the live rules only allowed handoff/transfer/shipment, so supplier receipts and put-aways could not save to the shared database; the live DB had only 3 handoff records)
 - [x] In-app camera fixed (27 Nov 2026): `vendor/qr-scanner-worker.min.js` was cut off since the first commit, so the live camera never decoded on iPhone/Safari (Android Chrome used its built-in reader). Replaced with the complete qr-scanner 1.4.2 files; added "Scan with photo" backup (phone's own camera → read QR from the photo)
 - [x] Pushed v1.7.2; in-app camera works on the iPhone (Yohan, 30 Nov 2026)
-- [ ] Push v1.8.3 + v1.8.4 (no pallet number on the inbound sticker; FIFO on the pick list)
+- [ ] Push v1.8.3 → v1.9.1. Two branches must be merged first: `claude/qr-code-supplier-workflow-02b1d6` (v1.9.0, supplier sticker PDF + email) and `claude/grn-warehouse-process-a3810b` (v1.9.1, stock count + notes); both bump `sw.js` VERSION — keep the higher one
 - [ ] Send the Vietnamese quick guide + presentation to the team
 - [x] Pushed v1.8.1 (checked live 30 Nov 2026: sw.js v1.8.1, all 8 warehouses, pick list buttons, no console errors)
 - [ ] Ask Ms Ly the 18 questions (`reference/review-1-dec/Questions for Ms Ly - warehouse process.pdf`), above all: where are CN / EX / HK, is PUR WH separate, pick list on paper or phone
@@ -136,7 +137,6 @@ Waiting on Ms Ly
 - [ ] Copy Yohan directly on the stock reports (product + raw materials) — Yohan's father asked her by email, 5 Dec 2026
 
 To build (in order)
-- [ ] Stock count screen (workflow 5: scan shelf → missing / extra / wrong shelf → count report). Needs no answers
 - [ ] Raw materials issue to Production + leftover returns (workflow 6, Vietnam only; reuse opened-carton logic). Waits on Q1 (GR number) and Q2 (sticker unit)
 - [ ] Shelf-label ranges for A0303-style names (waits on Q5)
 - [ ] Optional (offered to Yohan 2 Dec 2026): warn when a newer carton is scanned while older stock of the item exists

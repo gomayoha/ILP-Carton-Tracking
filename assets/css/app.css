@@ -625,3 +625,11 @@ tr.same-loc td { border-top-color: transparent; }
 .tpl-link { margin-left: 14px; }
 .data.take .take-in { width: 90px; min-height: 34px; padding: 0 8px; text-align: right; }
 .input[readonly] { background: var(--soft, #f3f2ee); color: var(--muted, #666); }
+
+/* Stock count (workflow 5) */
+.count-panel { margin-top: 16px; }
+.count-panel .kpi-strip { margin-top: 0; }
+.count-panel .kpi-strip > div.bad b { color: var(--bad); }
+.count-panel .kpi-strip > div.warn b { color: var(--warn); }
+.count-panel h4 { margin: 14px 0 6px; font-size: 14px; }
+.good-text { color: var(--good); margin: 10px 0 0; }

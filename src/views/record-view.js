@@ -4,6 +4,7 @@ import { html, useState, useRef } from '../../vendor/preact-htm.js';
 import { tr } from '../i18n.js';
 import { useStore, getRecord, voidRecord, restoreRecord, deleteRecord, recordsUsingCartonsOf, markPrinted, toast, docNoTaken, confirmReceipt, clearReceipt } from '../store.js';
 import { Icon, Btn, Chip, PageHead, Confirm, Empty, Modal, Field, Input } from '../components.js';
+import { CountResult } from './record-form.js';
 import { typeName, totals, recordCartons, scanGroups, notation, unitLabel, fmtWO, packingRows, movementBlocks, warehouse, hasReceipt, receiptState, expectedCartonIds, pickProgress } from '../model.js';
 import { fmtDate, fmtDateTime, fmtNum, fmtDec, num, toTSV, copyText, go } from '../util.js';
 import { printLabels, printSlip, printPackingList, printPickList, pickListData, labelHTML } from '../print.js';
@@ -102,9 +103,10 @@ export function RecordView({ id }) {
     transfer: tr('Warehouse transfer', 'Phiếu chuyển kho'),
     shipment: tr('Shipment · packing list', 'Xuất hàng · packing list'),
   }[rec.type];
+  const head2 = rec.count ? tr('Stock count', 'Kiểm kê') : head;
 
   return html`
-    <${PageHead} back="#/records" eyebrow=${head} title=${html`<span class="mono-title">${rec.docNo}</span>`}
+    <${PageHead} back="#/records" eyebrow=${head2} title=${html`<span class="mono-title">${rec.docNo}</span>`}
       sub=${html`${fmtDate(rec.date)} · ${isShip ? html`${rec.customer}${rec.shipTo ? ' → ' + rec.shipTo : ''}` : isIn ? html`${rec.supplier} → ${wh(rec.toWh)}` : isPut ? html`${wh(rec.toWh)} · ${tr('location', 'vị trí')} <b class="mono">${rec.loc}</b>` : html`${wh(rec.fromWh)} → ${wh(rec.toWh)}`}`}
       actions=${html`
         ${voided ? html`<${Chip} kind="bad" icon="ban">${tr('Voided', 'Đã hủy')}</${Chip}>` : html`<${Chip} kind="good" icon="check">${tr('Active', 'Hiệu lực')}</${Chip}>`}
@@ -114,6 +116,7 @@ export function RecordView({ id }) {
         ${dupe && html`<${Chip} kind="warn" icon="alert">${tr('Duplicate number', 'Trùng số')}</${Chip}>`}`} />
 
     ${rc && rc.status === 'received' && html`<div class=${'banner ' + (rc.missing ? 'warn' : 'info')}><${Icon} name="check" /><div>${tr('Received by', 'Người nhận')} <b>${rc.by}</b> · ${fmtDateTime(rc.at)} — ${rc.counted} / ${rc.expected} ${tr('cartons counted', 'thùng đã đếm')}${rc.missing ? '. ' + tr('Missing cartons need a follow-up with production.', 'Thùng thiếu cần làm rõ với bộ phận sản xuất.') : ''}${rec.receipt?.note ? ' · ' + rec.receipt.note : ''} <button class="link small" onClick=${() => { clearReceipt(rec.id); }}>${tr('Undo receipt', 'Hủy xác nhận')}</button></div></div>`}
+    ${rec.count && rec.countResult && html`<${CountResult} res=${rec.countResult} />`}
     ${voided && html`<div class="banner bad"><${Icon} name="ban" /><div><b>${tr('Voided', 'Đã hủy')}</b> ${rec.voidedAt ? fmtDateTime(rec.voidedAt) : ''} — ${rec.voidReason}. ${tr('Its labels will show as voided when scanned.', 'Nhãn của chứng từ này sẽ báo đã hủy khi quét.')}</div></div>`}
 
     <div class="toolbar">
@@ -128,7 +131,7 @@ export function RecordView({ id }) {
       <${Btn} icon="download" onClick=${() => downloadStockRows([rec], s.settings, rec.docNo)} disabled=${voided}>${tr('Stock rows .xlsx', 'Dòng stock .xlsx')}</${Btn}>`}
       <span class="toolbar-gap"></span>
       ${!voided && html`<a class="btn secondary" href=${'#/r/' + rec.id + '/edit'}><${Icon} name="edit" /><span>${tr('Edit', 'Sửa')}</span></a>`}
-      <a class="btn secondary" href=${'#/new/' + rec.type + '?copy=' + rec.id}><${Icon} name="copy" /><span>${tr('Copy as new', 'Sao chép thành mới')}</span></a>
+      <a class="btn secondary" href=${'#/new/' + (rec.count ? 'count' : rec.type) + '?copy=' + rec.id}><${Icon} name="copy" /><span>${tr('Copy as new', 'Sao chép thành mới')}</span></a>
       ${voided
         ? html`<${Btn} icon="undo" onClick=${() => restoreRecord(rec.id)}>${tr('Restore', 'Khôi phục')}</${Btn}>`
         : html`<${Btn} kind="danger-ghost" icon="ban" onClick=${() => setConfirm('void')}>${tr('Void', 'Hủy phiếu')}</${Btn}>`}

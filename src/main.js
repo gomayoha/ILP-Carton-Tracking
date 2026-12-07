@@ -107,6 +107,7 @@ function App() {
             <a href="#/new/inbound"><${Icon} name="upload" />${tr('Supplier receipt', 'Nhập hàng NCC')}</a>
             <a href="#/new/transfer"><${Icon} name="swap" />${tr('Warehouse transfer', 'Chuyển kho')}</a>
             <a href="#/new/putaway"><${Icon} name="shelf" />${tr('Put away / move to shelf', 'Xếp hàng lên kệ')}</a>
+            <a href="#/new/count"><${Icon} name="scan" />${tr('Stock count', 'Kiểm kê')}</a>
             <a href="#/new/shipment"><${Icon} name="truck" />${tr('Shipment / packing list', 'Xuất hàng / packing list')}</a>
           </div>`}
         </div>

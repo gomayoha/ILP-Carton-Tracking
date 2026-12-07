@@ -15,7 +15,7 @@
 <p>Open this page from the local server (e.g. http://127.0.0.1:8765/tests/run.html). Every line should be green.</p>
 <div id="out"></div>
 <script type="module">
-  import { split, notation, packingRows, totals, movementBlocks, recordCartons, fmtWO, validate, handNotation, perCartonNotation, receiptState, hasReceipt, scanGroups, packingListLines, cartonPallet, excelDate, pickFromLines, pickProgress, currentStock, stockByLocation, rackOf, locLabel, cartonLedger, stockDataRows, STOCK_DATA_HEADER, textToLines, linesToTable, docNum, parseDims, docPO, pickSuggest, pickPlan, docSupplier, docNumber, qrInRows, STOCK_IN_HEADER, looseLines, closestCode } from '../src/model.js';
+  import { split, notation, packingRows, totals, movementBlocks, recordCartons, fmtWO, validate, handNotation, perCartonNotation, receiptState, hasReceipt, scanGroups, packingListLines, cartonPallet, excelDate, pickFromLines, pickProgress, currentStock, stockByLocation, rackOf, locLabel, cartonLedger, stockDataRows, STOCK_DATA_HEADER, textToLines, linesToTable, docNum, parseDims, docPO, pickSuggest, pickPlan, docSupplier, docNumber, qrInRows, STOCK_IN_HEADER, looseLines, closestCode, shelfCount } from '../src/model.js';
   import { incrementDocNo, norm } from '../src/util.js';
   import { parseScan, cartonPayload, locationPayload } from '../src/qr.js';
   import { DEFAULT_SETTINGS } from '../src/store.js';
@@ -177,6 +177,17 @@
   eq('shelf label QR parses', parseScan(locationPayload('A.1.2')), { location: 'A.1.2' });
   eq('put away needs a location and cartons', validate({ ...put, loc: '', scans: [] }).length, 2);
   eq('valid put away passes', validate(put), []);
+
+  // Stock count of one shelf: found / missing / extra (wrong shelf, no shelf, other warehouse, not in stock)
+  const before = currentStock([recv, put, shipOut]);
+  const cnt = shelfCount(before, 'FR', 'a. 1. 2', [ids10[1], ids10[2], ids11[0], ids11[2], ids10[0], 'ZZZZZZZZ-1-1']);
+  eq('count: expected and found on the shelf', [cnt.loc, cnt.expected, cnt.found], ['A.1.2', 3, 2]);
+  eq('count: carton not scanned is missing', cnt.missing.map((c) => c.cid), [ids10[3]]);
+  eq('count: extra cartons say where the system had them', cnt.extra.map((c) => [c.cid, c.why, c.wasLoc]), [[ids11[0], 'otherShelf', 'B.3.1'], [ids11[2], 'noShelf', ''], [ids10[0], 'notInStock', ''], ['ZZZZZZZZ-1-1', 'notInStock', '']]);
+  eq('count: other warehouse', shelfCount(before, 'VN', 'A.1.2', [ids10[1]]).extra[0].why, 'otherWh');
+  const countRec = { ...put, id: 'CNT00001', docNo: 'PA2', date: '2026-11-05', createdAt: 6, loc: 'A.1.2', count: true, scans: [ids11[0]].map((cid) => ({ cid, code: 'ILPTST00000011', qty: 100 })) };
+  eq('count: a carton found on the wrong shelf moves to the counted shelf', currentStock([recv, put, shipOut, countRec]).find((c) => c.cid === ids11[0]).loc, 'A.1.2');
+  eq('count: missing cartons stay in stock until found', currentStock([recv, put, shipOut, countRec]).some((c) => c.cid === ids10[3]), true);
 
   // One standard export for every warehouse (Ms Ly's "Stock data" sheet), one row per carton
   const recvX = { ...recv, lines: [{ ...recv.lines[0], entity: 'Entity A', supplierCode: 'SUP01', supplierName: 'Supplier One', po: 'PO-9', l: 40, w: 25, h: 14, nw: 4.5, gw: 5 }, recv.lines[1]] };

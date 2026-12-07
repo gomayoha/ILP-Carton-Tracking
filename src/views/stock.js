@@ -44,7 +44,7 @@ export function StockPage() {
   return html`
     <${PageHead} eyebrow=${tr('Storage', 'Lưu kho')} title=${tr('Stock by location', 'Tồn kho theo vị trí')}
       sub=${tr('Where every carton is now. Cartons get a location when they are put away (or from the stock-in sheet).', 'Mỗi thùng đang ở đâu. Thùng có vị trí khi được xếp kệ (hoặc từ file nhập kho).')}
-      actions=${html`<a class="btn primary" href="#/new/putaway"><${Icon} name="shelf" /><span>${tr('Put away cartons', 'Xếp hàng lên kệ')}</span></a>`} />
+      actions=${html`<a class="btn secondary" href="#/new/count"><${Icon} name="scan" /><span>${tr('Count a shelf', 'Kiểm kê kệ')}</span></a><a class="btn primary" href="#/new/putaway"><${Icon} name="shelf" /><span>${tr('Put away cartons', 'Xếp hàng lên kệ')}</span></a>`} />
 
     <div class="card form-card">
       <div class="form-grid">

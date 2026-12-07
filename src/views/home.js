@@ -19,7 +19,7 @@ export function RecordRow({ r }) {
     <span class=${'rec-ico t-' + r.type}><${Icon} name=${icon} /></span>
     <span class="rec-main">
       <b>${r.docNo || '—'}</b>
-      <small>${typeShort(r.type)} · ${fmtDate(r.date)}${r.customer ? ' · ' + r.customer : ''}${r.type === 'inbound' ? ` · ${r.supplier || ''} → ${r.toWh}` : r.type !== 'shipment' && r.fromWh ? ` · ${r.fromWh} → ${r.toWh}` : ''}</small>
+      <small>${typeShort(r.count ? 'count' : r.type)} · ${fmtDate(r.date)}${r.customer ? ' · ' + r.customer : ''}${r.type === 'inbound' ? ` · ${r.supplier || ''} → ${r.toWh}` : r.type !== 'shipment' && r.fromWh ? ` · ${r.fromWh} → ${r.toWh}` : ''}</small>
     </span>
     <span class="rec-nums">
       <b>${fmtNum(t.qty)}</b><small>${t.cartons} ${tr('ctns', 'thùng')}</small>
@@ -81,6 +81,7 @@ export function Home() {
       <a class="action" href="#/new/putaway"><${Icon} name="shelf" /><b>${tr('Put away', 'Xếp kệ')}</b><small>${tr('Scan shelf, then cartons · stock by location', 'Quét kệ, rồi quét thùng · tồn theo vị trí')}</small></a>
       <a class="action" href="#/new/transfer"><${Icon} name="swap" /><b>${tr('Warehouse transfer', 'Chuyển kho')}</b><small>${tr('Scan cartons from one warehouse to another', 'Quét thùng chuyển giữa các kho')}</small></a>
       <a class="action" href="#/new/shipment"><${Icon} name="truck" /><b>${tr('Shipment', 'Xuất hàng')}</b><small>${tr('Packing list + shipping labels', 'Packing list + nhãn xuất hàng')}</small></a>
+      <a class="action" href="#/new/count"><${Icon} name="scan" /><b>${tr('Stock count', 'Kiểm kê')}</b><small>${tr('Scan a shelf · missing, extra, wrong shelf', 'Quét kệ · thiếu, thừa, sai kệ')}</small></a>
     </section>
 
     <section class="grid-2 block">

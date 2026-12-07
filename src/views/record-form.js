@@ -4,7 +4,7 @@ import { html, useState, useEffect, useRef } from '../../vendor/preact-htm.js';
 import { tr } from '../i18n.js';
 import { useStore, getRecord, newRecord, saveRecord, docNoTaken, nextDocNo, findCarton, cartonLocation, toast, state, PRACTICE } from '../store.js';
 import { Icon, Btn, Field, Input, NumInput, Select, ItemPicker, WhSelect, PageHead, Modal, Chip } from '../components.js';
-import { UNITS, FSC, perCartonNotation, handNotation, split, notation, totals, validate, typeName, scanGroups, unitLabel, recordCartons, pickFromLines, pickProgress, pickSuggest, currentStock, locLabel, closestCode } from '../model.js';
+import { UNITS, FSC, perCartonNotation, handNotation, split, notation, totals, validate, typeName, scanGroups, unitLabel, recordCartons, pickFromLines, pickProgress, pickSuggest, currentStock, locLabel, closestCode, shelfCount } from '../model.js';
 import { num, round, fmtNum, fmtDec, newId, today, clean, go, normLoc } from '../util.js';
 import { parseScan } from '../qr.js';
 import { Scanner, feedback } from './scanner.js';
@@ -139,6 +139,13 @@ function ScanModal({ recRef, setRec, onClose }) {
     }
     const loc = cartonLocation(p.cartonId);
     if (loc?.shipped) { feedback(false); add(`${p.cartonId} — ${tr('added, but it was already shipped in', 'đã thêm, nhưng thùng đã xuất trong')} ${loc.rec.docNo}`, 'warn'); return; }
+    if (cur.count) {
+      const where = loc && !loc.shipped && loc.wh === cur.toWh ? normLoc(loc.loc) : '';
+      if (where === normLoc(cur.loc)) { feedback(true); add(`${c.code} · ${fmtNum(c.qty)} — ${tr('on this shelf', 'đúng kệ')}`, 'good'); return; }
+      feedback(true);
+      add(`${c.code} · ${fmtNum(c.qty)} — ${loc && loc.wh && loc.wh !== cur.toWh ? tr(`extra: the system had it in ${loc.wh}`, `thừa: hệ thống ghi ở kho ${loc.wh}`) : where ? tr(`extra: the system had it on ${where}, now moved here`, `thừa: hệ thống ghi ở kệ ${where}, nay chuyển về đây`) : tr('extra: it had no shelf yet, now on this shelf', 'thừa: chưa có kệ, nay ghi vào kệ này')}`, 'warn');
+      return;
+    }
     if (loc && cur.type === 'putaway' && loc.wh && loc.wh !== cur.toWh) { feedback(true); add(`${c.code} · ${fmtNum(c.qty)} — ${tr('added, but the system shows it in', 'đã thêm, nhưng hệ thống ghi nhận đang ở')} ${loc.wh}`, 'warn'); return; }
     if (loc && cur.fromWh && loc.wh && loc.wh !== cur.fromWh) { feedback(true); add(`${c.code} · ${fmtNum(c.qty)} — ${tr('added, but the system shows it in', 'đã thêm, nhưng hệ thống ghi nhận đang ở')} ${loc.wh}`, 'warn'); return; }
     feedback(true);
@@ -152,6 +159,29 @@ function ScanModal({ recRef, setRec, onClose }) {
       <ul class="scan-log">${log.length ? log.map((l) => html`<li class=${l.kind}><${Icon} name=${l.kind === 'good' ? 'check' : 'alert'} />${l.msg}</li>`) : html`<li class="muted">${tr('Scan each carton once. Duplicates are ignored.', 'Quét mỗi thùng một lần. Thùng trùng sẽ bị bỏ qua.')}</li>`}</ul>
     </div>
   </${Modal}>`;
+}
+
+// Live result of a stock count: what the system expects on this shelf vs. what was scanned.
+function CountPanel({ rec }) {
+  const s = useStore();
+  if (!normLoc(rec.loc)) return html`<div class="card soft count-panel"><p class="muted">${tr('Scan the shelf label first. The cartons the system expects on that shelf will show here.', 'Quét nhãn kệ trước. Các thùng hệ thống ghi nhận trên kệ đó sẽ hiện ở đây.')}</p></div>`;
+  const res = shelfCount(currentStock([...s.records.values()].filter((r) => r.id !== rec.id)), rec.toWh, rec.loc, (rec.scans || []).map((x) => x.cid));
+  return html`<${CountResult} res=${res} live />`;
+}
+
+export function CountResult({ res, live }) {
+  const why = (x) => x.why === 'otherShelf' ? tr(`was on ${x.wasLoc}`, `ở kệ ${x.wasLoc}`) : x.why === 'noShelf' ? tr('had no shelf', 'chưa có kệ') : x.why === 'otherWh' ? tr(`was in ${x.wasWh}`, `ở kho ${x.wasWh}`) : tr('not in stock (shipped or voided)', 'không có trong tồn kho (đã xuất hoặc đã hủy)');
+  return html`<div class="card count-panel">
+    <div class="kpi-strip">
+      <div><small>${tr('Expected on the shelf', 'Theo hệ thống')}</small><b>${res.expected}</b><span>${tr('cartons', 'thùng')}</span></div>
+      <div><small>${tr('Found', 'Tìm thấy')}</small><b>${res.found}</b><span>${tr('cartons', 'thùng')}</span></div>
+      <div class=${res.missing.length ? 'bad' : ''}><small>${tr('Missing', 'Thiếu')}</small><b>${res.missing.length}</b><span>${live ? tr('not scanned yet', 'chưa quét') : tr('not found', 'không tìm thấy')}</span></div>
+      <div class=${res.extra.length ? 'warn' : ''}><small>${tr('Extra', 'Thừa')}</small><b>${res.extra.length}</b><span>${tr('not expected here', 'không thuộc kệ này')}</span></div>
+    </div>
+    ${res.missing.length > 0 && html`<h4>${tr('Missing', 'Thiếu')}</h4><div class="table-wrap"><table class="data"><tbody>${res.missing.map((x) => html`<tr><td class="mono small">${x.cid}</td><td class="mono">${x.code}</td><td>${x.ref}</td><td class="r">${fmtNum(x.qty)}</td></tr>`)}</tbody></table></div>`}
+    ${res.extra.length > 0 && html`<h4>${tr('Extra', 'Thừa')}</h4><div class="table-wrap"><table class="data"><tbody>${res.extra.map((x) => html`<tr><td class="mono small">${x.cid}</td><td class="mono">${x.code}</td><td>${x.ref}</td><td class="r">${x.qty === '' ? '' : fmtNum(x.qty)}</td><td class="muted">${why(x)}</td></tr>`)}</tbody></table></div>`}
+    ${!res.missing.length && !res.extra.length && res.expected > 0 && res.found === res.expected && html`<p class="good-text"><b>${tr('Shelf matches the system.', 'Kệ khớp với hệ thống.')}</b></p>`}
+  </div>`;
 }
 
 function ScannedList({ rec, setRec }) {
@@ -316,11 +346,15 @@ export function RecordForm({ type: typeProp, editId, copyFrom }) {
       const fresh = newRecord(src.type);
       return { ...src, id: fresh.id, docNo: fresh.docNo, date: today(), status: 'active', scans: [], history: [], printed: {}, createdAt: undefined, rev: 0, voidReason: '' };
     }
+    // "count" = a stock count: a put-away record with count: true (see shelfCount in model.js).
+    const isCount = typeProp === 'count';
+    const realType = isCount ? 'putaway' : typeProp;
     try {
       const d = JSON.parse(localStorage.getItem(draftKey(typeProp)) || 'null');
-      if (d && d.type === typeProp && ((d.lines || []).length || (d.scans || []).length)) { setTimeout(() => setRestored(true)); return { ...d, docNo: docNoTaken(typeProp, d.docNo) ? nextDocNo(typeProp) : d.docNo }; }
+      if (d && d.type === realType && !!d.count === isCount && ((d.lines || []).length || (d.scans || []).length)) { setTimeout(() => setRestored(true)); return { ...d, docNo: docNoTaken(realType, d.docNo) ? nextDocNo(realType) : d.docNo }; }
     } catch {}
-    const r = newRecord(typeProp);
+    const r = newRecord(realType);
+    if (isCount) r.count = true;
     r.lines = typeProp === 'transfer' || typeProp === 'inbound' || typeProp === 'putaway' ? [] : [blankLine(1)];
     r.nextLn = r.lines.length ? 2 : 1;
     return r;
@@ -330,9 +364,11 @@ export function RecordForm({ type: typeProp, editId, copyFrom }) {
   const recRef = useRef(rec);
   recRef.current = rec;
   const type = rec.type;
+  const isCount = !!rec.count;
+  const dKey = isCount ? 'count' : type;
 
   useEffect(() => {
-    if (!editing) try { localStorage.setItem(draftKey(type), JSON.stringify(rec)); } catch {}
+    if (!editing) try { localStorage.setItem(draftKey(dKey), JSON.stringify(rec)); } catch {}
   }, [rec]);
 
   if (editId && !editing) return html`<div class="empty"><h4>${tr('Record not found', 'Không tìm thấy chứng từ')}</h4></div>`;
@@ -350,19 +386,25 @@ export function RecordForm({ type: typeProp, editId, copyFrom }) {
 
   const save = (andPrint, nextShelf) => {
     const clean_ = { ...rec, ...(type === 'putaway' ? { loc: normLoc(rec.loc) } : {}), lines: rec.lines.filter((l) => clean(l.code) || num(l.qty) > 0).map((l) => ({ ...l, code: clean(l.code).toUpperCase() })) };
-    const errs = validate(clean_, { docNoTaken: !!taken });
+    if (isCount) {
+      // Keep what the count found, as it was at that moment (stock changes later).
+      const res = shelfCount(currentStock([...state.records.values()].filter((r) => r.id !== rec.id)), clean_.toWh, clean_.loc, (clean_.scans || []).map((x) => x.cid));
+      clean_.countResult = { expected: res.expected, found: res.found, missing: res.missing, extra: res.extra };
+    }
+    const errs = validate(clean_, { docNoTaken: !!taken, count: isCount });
     setErrors(errs);
     if (errs.length) { window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
     const saved = saveRecord(clean_, editing ? 'edited' : 'created');
-    if (!editing) try { localStorage.removeItem(draftKey(type)); } catch {}
-    toast(type === 'putaway' ? tr(`${saved.scans.length} cartons put on ${saved.loc}.`, `Đã xếp ${saved.scans.length} thùng lên ${saved.loc}.`) : tr(`${typeName(type)} ${saved.docNo} saved.`, `Đã lưu ${typeName(type).toLowerCase()} ${saved.docNo}.`));
+    if (!editing) try { localStorage.removeItem(draftKey(dKey)); } catch {}
+    toast(isCount ? tr(`Shelf ${saved.loc} counted: ${saved.countResult.found} of ${saved.countResult.expected} found, ${saved.countResult.missing.length} missing, ${saved.countResult.extra.length} extra.`, `Đã kiểm kê kệ ${saved.loc}: tìm thấy ${saved.countResult.found} / ${saved.countResult.expected}, thiếu ${saved.countResult.missing.length}, thừa ${saved.countResult.extra.length}.`)
+      : type === 'putaway' ? tr(`${saved.scans.length} cartons put on ${saved.loc}.`, `Đã xếp ${saved.scans.length} thùng lên ${saved.loc}.`) : tr(`${typeName(type)} ${saved.docNo} saved.`, `Đã lưu ${typeName(type).toLowerCase()} ${saved.docNo}.`));
     if (nextShelf) {
       // Straight on to the next shelf in the same warehouse.
-      const r = newRecord('putaway'); r.toWh = saved.toWh;
+      const r = newRecord('putaway'); r.toWh = saved.toWh; if (isCount) r.count = true;
       setRec(r); setErrors([]); window.scrollTo(0, 0); setScanOpen(true);
       return;
     }
-    go(type === 'putaway' ? '/stock' : '/r/' + saved.id);
+    go(type === 'putaway' && !isCount ? '/stock' : '/r/' + saved.id);
     if (andPrint) {
       const cartons = recordCartons(saved);
       if (cartons.length) setTimeout(() => printLabels(saved, cartons, state.device), 300);
@@ -370,8 +412,9 @@ export function RecordForm({ type: typeProp, editId, copyFrom }) {
   };
 
   const discardDraft = () => {
-    try { localStorage.removeItem(draftKey(type)); } catch {}
+    try { localStorage.removeItem(draftKey(dKey)); } catch {}
     const r = newRecord(type);
+    if (isCount) r.count = true;
     r.lines = type === 'transfer' || type === 'inbound' || type === 'putaway' ? [] : [blankLine(1)];
     r.nextLn = r.lines.length ? 2 : 1;
     setRec(r); setRestored(false);
@@ -385,6 +428,7 @@ export function RecordForm({ type: typeProp, editId, copyFrom }) {
     transfer: [tr('Warehouse transfer', 'Chuyển kho'), tr('Scan the labelled cartons that are moving. Unlabelled goods can be added as lines and get labels now.', 'Quét các thùng đã có nhãn được chuyển đi. Hàng chưa có nhãn có thể thêm thành dòng và in nhãn ngay.')],
     shipment: [tr('Shipment / packing list', 'Xuất hàng / packing list'), tr('Scan the production cartons that ship as they are. Only goods repacked into new cartons are entered below and get new labels.', 'Quét các thùng sản xuất xuất nguyên. Chỉ hàng đóng lại thùng mới được nhập bên dưới và in nhãn mới.')],
   }[type];
+  if (isCount) titles.splice(0, 2, tr('Stock count', 'Kiểm kê'), tr('Scan the shelf label, then every carton on that shelf. The app shows what is missing, extra or on the wrong shelf. Cartons you scan are put on this shelf.', 'Quét nhãn kệ, rồi quét từng thùng trên kệ đó. Ứng dụng cho biết thùng thiếu, thừa hoặc sai kệ. Thùng được quét sẽ được ghi vào kệ này.'));
 
   return html`
     <${PageHead} back=${editing ? '#/r/' + rec.id : '#/'} eyebrow=${editing ? tr('Edit', 'Sửa') : tr('New', 'Tạo mới')} title=${titles[0]} sub=${titles[1]} />
@@ -396,7 +440,7 @@ export function RecordForm({ type: typeProp, editId, copyFrom }) {
       <div class="form-grid">
         ${type === 'putaway' && html`<${Field} label=${tr('Location (shelf)', 'Vị trí (kệ)')} required hint=${tr('e.g. A.1.2 = rack A, level 1, position 2', 'vd. A.1.2 = kệ A, tầng 1, ô 2')}>
           <${Input} value=${rec.loc} onInput=${(v) => set({ loc: v.toUpperCase() })} cls="mono" placeholder="A.1.2" /></${Field}>`}
-        <${Field} label=${type === 'handoff' ? tr('Slip no. (Số)', 'Số phiếu') : type === 'shipment' ? tr('Invoice / packing no.', 'Số invoice / packing') : type === 'inbound' ? tr('Supplier packing list / invoice no.', 'Số packing list / invoice của NCC') : type === 'putaway' ? tr('Move no.', 'Số phiếu') : tr('Transfer no.', 'Số phiếu chuyển')} required
+        <${Field} label=${type === 'handoff' ? tr('Slip no. (Số)', 'Số phiếu') : type === 'shipment' ? tr('Invoice / packing no.', 'Số invoice / packing') : type === 'inbound' ? tr('Supplier packing list / invoice no.', 'Số packing list / invoice của NCC') : type === 'putaway' ? (isCount ? tr('Count no.', 'Số phiếu kiểm kê') : tr('Move no.', 'Số phiếu')) : tr('Transfer no.', 'Số phiếu chuyển')} required
           error=${taken ? tr(`Already used by ${taken.docNo} on ${taken.date}`, `Đã dùng cho phiếu ngày ${taken.date}`) : ''}
           hint=${type === 'handoff' && !editing ? tr('Continues the paper slip numbering', 'Tiếp nối số phiếu giấy') : ''}>
           <${Input} value=${rec.docNo} onInput=${(v) => set({ docNo: v })} cls="mono" />
@@ -436,6 +480,7 @@ export function RecordForm({ type: typeProp, editId, copyFrom }) {
       <${Btn} kind="primary" icon="scan" onClick=${() => setScanOpen(true)}>${tr('Scan cartons', 'Quét thùng')}</${Btn}>
       <span class="muted">${type === 'putaway' ? tr('Scan the shelf label first, then each carton on that shelf.', 'Quét nhãn kệ trước, rồi từng thùng trên kệ đó.') : type === 'transfer' ? tr('Fastest way: scan every carton that is moving.', 'Cách nhanh nhất: quét từng thùng được chuyển.') : tr('Scan the production cartons being shipped — they keep their original labels and QR.', 'Quét các thùng sản xuất được xuất đi — giữ nguyên nhãn và QR ban đầu.')}</span>
     </div>`}
+    ${isCount && html`<${CountPanel} rec=${rec} />`}
     <${ScannedList} rec=${rec} setRec=${setRec} />
 
     ${type !== 'putaway' && html`<div class="block-title lines-title"><h3>${type === 'inbound' ? tr('Items on the packing list', 'Hàng trên packing list') : type === 'transfer' ? tr('Unlabelled goods', 'Hàng chưa có nhãn') : type === 'shipment' ? tr('Repacked into new cartons (new labels)', 'Đóng lại vào thùng mới (nhãn mới)') : tr('Items', 'Mã hàng')}</h3>
@@ -457,7 +502,7 @@ export function RecordForm({ type: typeProp, editId, copyFrom }) {
       <div class="form-buttons">
         <${Btn} onClick=${() => history.back()}>${tr('Cancel', 'Hủy')}</${Btn}>
         <${Btn} onClick=${() => save(false)}>${tr('Save', 'Lưu')}</${Btn}>
-        ${type === 'putaway' && html`<${Btn} kind="primary" icon="shelf" onClick=${() => save(false, true)}>${tr('Save & next shelf', 'Lưu & kệ tiếp theo')}</${Btn}>`}
+        ${type === 'putaway' && html`<${Btn} kind="primary" icon="shelf" onClick=${() => save(false, true)}>${isCount ? tr('Save & count next shelf', 'Lưu & kiểm kệ tiếp theo') : tr('Save & next shelf', 'Lưu & kệ tiếp theo')}</${Btn}>`}
         ${labels > 0 && html`<${Btn} kind="primary" icon="printer" onClick=${() => save(true)}>${tr('Save & print labels', 'Lưu & in nhãn')}</${Btn}>`}
       </div>
     </div>

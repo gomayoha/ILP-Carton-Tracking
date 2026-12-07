@@ -20,6 +20,7 @@ export const typeShort = (t) => ({
   transfer: tr('Transfer', 'Chuyển kho'),
   shipment: tr('Shipment', 'Xuất hàng'),
   putaway: tr('Put away', 'Xếp kệ'),
+  count: tr('Stock count', 'Kiểm kê'),
 }[t] || t);
 
 export const UNITS = [
@@ -379,7 +380,7 @@ export function movementBlocks(rec, settings) {
 
 // ── Validation ──────────────────────────────────────────────────────────────
 
-export function validate(rec, { docNoTaken } = {}) {
+export function validate(rec, { docNoTaken, count } = {}) {
   const errors = [];
   const req = (cond, en, vi) => { if (!cond) errors.push(tr(en, vi)); };
   req(clean(rec.docNo), 'Document number is required.', 'Cần nhập số phiếu.');
@@ -389,7 +390,8 @@ export function validate(rec, { docNoTaken } = {}) {
   if (rec.type === 'putaway') {
     req(normLoc(rec.loc), 'Location is required.', 'Cần nhập vị trí.');
     req(rec.toWh, 'Warehouse is required.', 'Cần chọn kho.');
-    req((rec.scans || []).length, 'Scan at least one carton.', 'Cần quét ít nhất một thùng.');
+    // A stock count may find an empty shelf (every expected carton missing).
+    if (!count && !rec.count) req((rec.scans || []).length, 'Scan at least one carton.', 'Cần quét ít nhất một thùng.');
     return errors;
   }
   if (rec.type === 'inbound') { req(clean(rec.supplier), 'Supplier is required.', 'Cần nhập nhà cung cấp.'); req(rec.toWh, 'Receiving warehouse is required.', 'Cần chọn kho nhận.'); }
@@ -611,6 +613,29 @@ export function stockByLocation(stock, wh) {
     g.set(k, row);
   }
   return [...g.values()].sort((a, b) => locCompare(a.loc, b.loc) || a.code.localeCompare(b.code) || b.perCarton - a.perCarton);
+}
+
+// ── Stock count (workflow 5) ────────────────────────────────────────────────
+// One shelf at a time (Ms Ly, 7 Dec 2026: Vietnam random monthly, France after each shipment,
+// China yearly). A count is a put-away record with `count: true`: the cartons scanned are placed
+// on the shelf (so a carton found on the wrong shelf is corrected by the same scan), and the
+// cartons the system expected there but nobody scanned are reported as missing (not removed).
+// `stock` = currentStock of every record except this count; `ids` = carton IDs scanned on the shelf.
+export function shelfCount(stock, wh, loc, ids) {
+  const L = normLoc(loc);
+  const seen = new Set(ids || []);
+  const byId = new Map(stock.map((c) => [c.cid, c]));
+  const expected = L ? stock.filter((c) => c.wh === wh && c.loc === L) : [];
+  const expIds = new Set(expected.map((c) => c.cid));
+  const brief = (c) => ({ cid: c.cid, code: c.code, ref: c.ref || '', qty: c.qty, unit: c.unit });
+  const missing = expected.filter((c) => !seen.has(c.cid)).map(brief);
+  const extra = [...seen].filter((id) => !expIds.has(id)).map((id) => {
+    const c = byId.get(id);
+    // why: other shelf, no shelf yet, other warehouse, or not in stock at all (shipped / voided record)
+    const why = !c ? 'notInStock' : c.wh !== wh ? 'otherWh' : c.loc ? 'otherShelf' : 'noShelf';
+    return { ...(c ? brief(c) : { cid: id, code: '', ref: '', qty: '', unit: '' }), why, wasWh: c ? c.wh : '', wasLoc: c ? c.loc : '' };
+  });
+  return { wh, loc: L, expected: expected.length, found: expected.length - missing.length, missing, extra };
 }
 
 // "A.1.2" → rack "A"; "A01" → "A"; free text → its first part.
