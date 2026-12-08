@@ -131,7 +131,7 @@ Waiting on Yohan
 - [x] Published the new `firestore.rules` in the Firebase console (27 Nov 2026, 12:52; the live rules only allowed handoff/transfer/shipment, so supplier receipts and put-aways could not save to the shared database; the live DB had only 3 handoff records)
 - [x] In-app camera fixed (27 Nov 2026): `vendor/qr-scanner-worker.min.js` was cut off since the first commit, so the live camera never decoded on iPhone/Safari (Android Chrome used its built-in reader). Replaced with the complete qr-scanner 1.4.2 files; added "Scan with photo" backup (phone's own camera → read QR from the photo)
 - [x] Pushed v1.7.2; in-app camera works on the iPhone (Yohan, 30 Nov 2026)
-- [ ] Push v1.8.3 → v1.9.1 — in `main` since 7 Dec 2026 (fast-forward, 113 tests green, no Firestore rules / config change); Yohan only presses Push in GitHub Desktop (both work branches merged on 7 Dec 2026: no pallet number on the inbound sticker; FIFO pick list; supplier stickers v1.9.0; stock count v1.9.1)
+- [ ] Push v1.8.3 → v1.9.2 — in `main` since 8 Dec 2026 (fast-forward, 119 tests green, A0303 shelf labels added; no Firestore rules / config change); Yohan only presses Push in GitHub Desktop (both work branches merged on 7 Dec 2026: no pallet number on the inbound sticker; FIFO pick list; supplier stickers v1.9.0; stock count v1.9.1)
 - [ ] Send the Vietnamese quick guide + presentation to the team
 - [x] Pushed v1.8.1 (checked live 30 Nov 2026: sw.js v1.8.1, all 8 warehouses, pick list buttons, no console errors)
 - [ ] Ask Ms Ly the 18 questions (`reference/review-1-dec/Questions for Ms Ly - warehouse process.pdf`), above all: where are CN / EX / HK, is PUR WH separate, pick list on paper or phone
