@@ -5,7 +5,7 @@ import { html, useState } from '../../vendor/preact-htm.js';
 import { tr } from '../i18n.js';
 import { useStore } from '../store.js';
 import { Icon, Btn, Field, Input, WhSelect, PageHead, Empty } from '../components.js';
-import { currentStock, stockByLocation, locLabel, unitLabel, cartonLedger, stockDataRows } from '../model.js';
+import { currentStock, stockByLocation, locLabel, expandLocs, unitLabel, cartonLedger, stockDataRows } from '../model.js';
 import { fmtNum, norm, normLoc } from '../util.js';
 import { downloadStockByLocation, downloadStockData, downloadStockInTemplate } from '../excel.js';
 import { printLocationLabels } from '../print.js';
@@ -29,17 +29,7 @@ export function StockPage() {
   const w = whs.find((x) => x.code === wh);
   const whName = w ? w.name : wh;
 
-  // "A.1.1-A.9.6" or a list "A.1.1, A.1.2" → shelf labels to print.
-  const expand = (text) => {
-    const out = [];
-    for (const part of String(text).split(/[,;\n]+/).map((x) => normLoc(x)).filter(Boolean)) {
-      // Range = every level × every position in between: A.1.1-A.9.6 → 9 levels × 6 positions.
-      const m = part.match(/^([A-Z]+)\.(\d+)\.(\d+)-(?:[A-Z]+\.)?(\d+)\.(\d+)$/);
-      if (m) { for (let l = +m[2]; l <= +m[4]; l++) for (let p = +m[3]; p <= +m[5]; p++) out.push(`${m[1]}.${l}.${p}`); }
-      else out.push(part);
-    }
-    return [...new Set(out)].slice(0, 500);
-  };
+  const expand = (text) => expandLocs(text);
 
   return html`
     <${PageHead} eyebrow=${tr('Storage', 'Lưu kho')} title=${tr('Stock by location', 'Tồn kho theo vị trí')}
@@ -81,9 +71,9 @@ export function StockPage() {
 
     <div class="card soft block">
       <div class="block-title"><h3>${tr('Shelf labels', 'Nhãn kệ')}</h3></div>
-      <p class="muted small">${tr('Print a QR label for each shelf position. Scanning it in "Put away" fills in the location. Type a range like A.1.1-A.9.6 or a list A.1.1, A.1.2.', 'In nhãn QR cho từng ô kệ. Quét nhãn trong "Xếp kệ" sẽ tự điền vị trí. Nhập dải như A.1.1-A.9.6 hoặc danh sách A.1.1, A.1.2.')}</p>
+      <p class="muted small">${tr('Print a QR label for each shelf position. Scanning it in "Put away" fills in the location. Type a range or a list. France style A.1.1-A.9.6 = rack A, levels 1–9, positions 1–6. Vietnam / China style A0101-A0905 = rack A, positions 01–09, levels 01–05.', 'In nhãn QR cho từng ô kệ. Quét nhãn trong "Xếp kệ" sẽ tự điền vị trí. Nhập dải hoặc danh sách. Kiểu Pháp A.1.1-A.9.6 = kệ A, tầng 1–9, ô 1–6. Kiểu Việt Nam / Trung Quốc A0101-A0905 = kệ A, ô 01–09, tầng 01–05.')}</p>
       <div class="form-grid">
-        <${Field} label=${tr('Locations', 'Vị trí')} cls="span2"><${Input} value=${locs} onInput=${setLocs} cls="mono" placeholder="A.1.1-A.9.6" /></${Field}>
+        <${Field} label=${tr('Locations', 'Vị trí')} cls="span2"><${Input} value=${locs} onInput=${setLocs} cls="mono" placeholder="A0101-A0905  or  A.1.1-A.9.6" /></${Field}>
         <div class="stock-dl"><${Btn} icon="printer" onClick=${() => printLocationLabels(expand(locs), s.device)} disabled=${!expand(locs).length}>${tr('Print', 'In')} ${expand(locs).length || ''} ${tr('labels', 'nhãn')}</${Btn}></div>
       </div>
     </div>

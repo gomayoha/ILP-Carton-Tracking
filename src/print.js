@@ -3,7 +3,7 @@
 
 import { tr, bi } from './i18n.js';
 import { qrSvg, cartonPayload, recordPayload, locationPayload } from './qr.js';
-import { recordCartons, packingRows, totals, notation, fmtWO, unitLabel, warehouse, scanGroups, typeName, FSC, pickPlan, currentStock, locLabel, supplierStickerRows } from './model.js';
+import { recordCartons, packingRows, totals, notation, fmtWO, unitLabel, warehouse, scanGroups, typeName, FSC, pickPlan, currentStock, locLabel, locParts, supplierStickerRows } from './model.js';
 import { fmtDate, fmtNum, fmtDec, num, round } from './util.js';
 import { state } from './store.js';
 
@@ -320,7 +320,7 @@ export function printLabels(rec, cartons, device) {
 export function printLocationLabels(locs, device) {
   const p = LABEL_PRESETS[device.labelPreset] || LABEL_PRESETS['thermal-100x70'];
   const one = (loc) => `<div class="label loclabel" style="--lw:${p.w}mm;--lh:${p.h}mm">
-    <div class="loc-text"><small>LOCATION · VỊ TRÍ</small><b>${esc(loc)}</b></div>
+    <div class="loc-text"><small>LOCATION · VỊ TRÍ</small><b>${esc(loc)}</b>${locParts(loc) ? `<small class="loc-parts">${esc(locParts(loc).text)}</small>` : ''}</div>
     <div class="loc-qr">${qrSvg(locationPayload(loc), { ecc: 'M' })}</div></div>`;
   const labels = locs.map(one);
   if (p.cols) {

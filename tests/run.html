@@ -15,7 +15,7 @@
 <p>Open this page from the local server (e.g. http://127.0.0.1:8765/tests/run.html). Every line should be green.</p>
 <div id="out"></div>
 <script type="module">
-  import { split, notation, packingRows, totals, movementBlocks, recordCartons, fmtWO, validate, handNotation, perCartonNotation, receiptState, hasReceipt, scanGroups, packingListLines, cartonPallet, excelDate, pickFromLines, pickProgress, currentStock, stockByLocation, rackOf, locLabel, cartonLedger, stockDataRows, STOCK_DATA_HEADER, textToLines, linesToTable, docNum, parseDims, docPO, pickSuggest, pickPlan, docSupplier, docNumber, qrInRows, STOCK_IN_HEADER, looseLines, closestCode, supplierStickerRows, supplierEmail, shelfCount } from '../src/model.js';
+  import { split, notation, packingRows, totals, movementBlocks, recordCartons, fmtWO, validate, handNotation, perCartonNotation, receiptState, hasReceipt, scanGroups, packingListLines, cartonPallet, excelDate, pickFromLines, pickProgress, currentStock, stockByLocation, rackOf, locLabel, cartonLedger, stockDataRows, STOCK_DATA_HEADER, textToLines, linesToTable, docNum, parseDims, docPO, pickSuggest, pickPlan, docSupplier, docNumber, qrInRows, STOCK_IN_HEADER, looseLines, closestCode, supplierStickerRows, supplierEmail, shelfCount, expandLocs, locParts } from '../src/model.js';
   import { incrementDocNo, norm } from '../src/util.js';
   import { parseScan, cartonPayload, locationPayload } from '../src/qr.js';
   import { DEFAULT_SETTINGS } from '../src/store.js';
@@ -174,6 +174,13 @@
   eq('stock by location after put away and a shipment', st.map((r) => [r.loc, r.ref, r.cartons, r.perCarton]), [['A.1.2', 'REF-10', 3, 250], ['B.3.1', 'REF-11', 2, 100], ['', 'REF-11', 1, 100]]);
   eq('voided put away is ignored', stockByLocation(currentStock([recv, { ...put, status: 'void' }]), 'FR').map((r) => [r.loc, r.cartons]), [['A.1.2', 4], ['', 3]]);
   eq('location helpers', [rackOf('A.1.2'), rackOf('A01'), locLabel('a.1.2'), locLabel('A01')], ['A', 'A', 'A. 1. 2', 'A01']);
+  // Shelf ranges, both naming styles (Ms Ly, 8 Dec 2026: A0303 = rack A, position 03, level 03)
+  eq('shelf range France A.1.1-A.2.3', expandLocs('A.1.1-A.2.3'), ['A.1.1','A.1.2','A.1.3','A.2.1','A.2.2','A.2.3']);
+  eq('shelf range VN A0101-A0203 (position, then level)', expandLocs('a0101-a0203'), ['A0101','A0102','A0103','A0201','A0202','A0203']);
+  eq('shelf range VN short end A0101-0102', expandLocs('A0101-0102'), ['A0101','A0102']);
+  eq('shelf list mixed, duplicates once', expandLocs('A0303, B.1.1; A0303\nC01'), ['A0303','B.1.1','C01']);
+  eq('shelf range capped', expandLocs('A0101-A9999', 50).length, 50);
+  eq('shelf parts', [locParts('A0302').text, locParts('A.1.2').text, locParts('C01')], ['Rack A · Position 03 · Level 02', 'Rack A · Level 1 · Position 2', null]);
   eq('shelf label QR parses', parseScan(locationPayload('A.1.2')), { location: 'A.1.2' });
   eq('put away needs a location and cartons', validate({ ...put, loc: '', scans: [] }).length, 2);
   eq('valid put away passes', validate(put), []);

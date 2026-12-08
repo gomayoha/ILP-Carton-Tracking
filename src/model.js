@@ -643,6 +643,36 @@ export const rackOf = (loc) => (normLoc(loc).match(/^([A-Z]+)/) || [, normLoc(lo
 // "A.1.2" → "A. 1. 2" as written in the France report.
 export const locLabel = (loc) => (/^[A-Z]+(\.\d+)+$/.test(normLoc(loc)) ? normLoc(loc).split('.').join('. ') : normLoc(loc));
 
+// Two shelf naming styles (Ms Ly, 8 Dec 2026):
+//   France  "A.1.2"  = Rack A, Level 1, Position 2
+//   VN / CN "A0302"  = Rack A, Position 03, Level 02 (position BEFORE level)
+// What each part means, for the small line on the shelf label.
+export function locParts(loc) {
+  const L = normLoc(loc);
+  let m = L.match(/^([A-Z]+)\.(\d+)\.(\d+)$/);
+  if (m) return { rack: m[1], level: m[2], pos: m[3], text: `Rack ${m[1]} · Level ${m[2]} · Position ${m[3]}` };
+  m = L.match(/^([A-Z]+)(\d{2})(\d{2})$/);
+  if (m) return { rack: m[1], pos: m[2], level: m[3], text: `Rack ${m[1]} · Position ${m[2]} · Level ${m[3]}` };
+  return null;
+}
+
+// Shelf-label list from what is typed: a list "A.1.1, A.1.2" and/or ranges.
+//   "A.1.1-A.9.6"  → levels 1–9 × positions 1–6 (France)
+//   "A0101-A0905"  → positions 01–09 × levels 01–05 (VN / CN), each position's levels together
+// Duplicates removed; at most `max` labels.
+export function expandLocs(text, max = 500) {
+  const out = [];
+  const pad = (n) => String(n).padStart(2, '0');
+  for (const part of String(text ?? '').split(/[,;\n]+/).map((x) => normLoc(x)).filter(Boolean)) {
+    let m = part.match(/^([A-Z]+)\.(\d+)\.(\d+)-(?:[A-Z]+\.)?(\d+)\.(\d+)$/);
+    if (m) { for (let l = +m[2]; l <= +m[4]; l++) for (let p = +m[3]; p <= +m[5]; p++) out.push(`${m[1]}.${l}.${p}`); continue; }
+    m = part.match(/^([A-Z]+)(\d{2})(\d{2})-(?:[A-Z]+)?(\d{2})(\d{2})$/);
+    if (m) { for (let p = +m[2]; p <= +m[4]; p++) for (let l = +m[3]; l <= +m[5]; l++) out.push(`${m[1]}${pad(p)}${pad(l)}`); continue; }
+    out.push(part);
+  }
+  return [...new Set(out)].slice(0, max);
+}
+
 // ── Standard stock data (one format for every warehouse) ────────────────────
 // Ms Ly's file "QR project detail data.xlsx": the same columns for input (sheet "QR in") and
 // export (sheet "Stock data"), one row per carton; "Barcode number" = the carton ID in the QR.
