@@ -2,7 +2,7 @@
 
 import { html, render, useState, useEffect } from '../vendor/preact-htm.js';
 import { tr, getLang, setLang, onLang } from './i18n.js';
-import { useStore, init, toast, PRACTICE, setPractice } from './store.js';
+import { useStore, init, toast, PRACTICE, EMULATOR, setPractice, conflicts, dismissRefused } from './store.js';
 import { Icon, Toast } from './components.js';
 import { Home } from './views/home.js';
 import { ScanPage } from './views/scan.js';
@@ -40,6 +40,7 @@ function useLang() {
 function SyncPill({ s }) {
   if (s.mode === 'local') return html`<span class="sync warn" title=${PRACTICE ? tr('Practice mode: saved only in this browser, not in the shared database.', 'Chế độ tập: chỉ lưu trên trình duyệt này, không vào cơ sở dữ liệu chung.') : tr('Data is saved only in this browser until Firebase is connected.', 'Dữ liệu chỉ lưu trên trình duyệt này cho đến khi kết nối Firebase.')}><${Icon} name="info" /><span class="st">${PRACTICE ? tr('Practice', 'Tập') : tr('Demo mode', 'Chế độ thử')}</span></span>`;
   const y = s.sync;
+  if ((s.refused || []).length) return html`<span class="sync bad"><${Icon} name="alert" /><span class="st">${tr('Sync problem', 'Lỗi đồng bộ')}</span></span>`;
   if (y.error === 'permission') return html`<span class="sync bad"><${Icon} name="alert" /><span class="st">${tr('No access', 'Không có quyền')}</span></span>`;
   // Any other server error (quota, bad data…) is shown too, never hidden behind green (review #9).
   if (y.error) return html`<span class="sync bad" title=${String(y.error)}><${Icon} name="alert" /><span class="st">${tr('Sync problem', 'Lỗi đồng bộ')}</span></span>`;
@@ -100,7 +101,8 @@ function App() {
         </div>
       </div>
     </header>
-    ${PRACTICE && html`<div class="practice-strip"><${Icon} name="info" /><span><b>${tr('PRACTICE MODE', 'CHẾ ĐỘ TẬP')}</b> — ${tr('saved only on this device, not in the shared database.', 'chỉ lưu trên thiết bị này, không vào cơ sở dữ liệu chung.')}</span>
+    ${EMULATOR ? html`<div class="practice-strip"><${Icon} name="info" /><span><b>TEST DATABASE</b> — local emulator on this computer, not the live database.</span></div>` : ''}
+    ${PRACTICE && !EMULATOR && html`<div class="practice-strip"><${Icon} name="info" /><span><b>${tr('PRACTICE MODE', 'CHẾ ĐỘ TẬP')}</b> — ${tr('saved only on this device, not in the shared database.', 'chỉ lưu trên thiết bị này, không vào cơ sở dữ liệu chung.')}</span>
       <button class="link" onClick=${() => setPractice(false)}>${tr('Leave practice mode', 'Thoát chế độ tập')}</button></div>`}
     <nav class="tabbar" aria-label=${tr('Main', 'Chính')}>
       <div>
@@ -121,7 +123,14 @@ function App() {
         </div>
       </div>
     </nav>
-    ${s.mode === 'cloud' && s.sync.error && s.sync.error !== 'permission' && html`<div class="banner bad shell"><${Icon} name="alert" />${tr(`The server refused a change (${s.sync.error}). It is NOT in the shared database. Write down what you saved last and tell the office.`, `Máy chủ từ chối một thay đổi (${s.sync.error}). Thay đổi này CHƯA có trong cơ sở dữ liệu chung. Ghi lại thao tác vừa lưu và báo văn phòng.`)}</div>`}
+    ${(() => { const c = s.ready === false ? [] : conflicts(); if (!c.length) return ''; const why = (p) => p.why === 'gone' ? tr(`was already out (${p.by?.docNo || '?'})`, `đã xuất trước đó (${p.by?.docNo || '?'})`) : p.why === 'used' ? tr(`was already given to Production (${p.by?.docNo || '?'})`, `đã giao sản xuất (${p.by?.docNo || '?'})`) : p.why === 'otherWh' ? tr(`was in ${p.wh}, not ${p.rec.fromWh}`, `đang ở ${p.wh}, không phải ${p.rec.fromWh}`) : tr(`took ${p.took} but only ${p.had} was left`, `lấy ${p.took} nhưng chỉ còn ${p.had}`);
+      return html`<div class="banner bad shell"><${Icon} name="alert" /><div><b>${tr(`Stock conflict (${c.length})`, `Xung đột tồn kho (${c.length})`)}</b> — ${tr('two records used the same carton, e.g. two phones offline. Check the cartons, then void the wrong record:', 'hai chứng từ dùng cùng một thùng, ví dụ hai máy làm việc khi mất mạng. Kiểm tra thùng rồi hủy chứng từ sai:')}
+        <ul>${c.slice(0, 5).map((p) => html`<li><a class="link" href=${'#/r/' + p.rec.id}>${p.rec.docNo}</a>: ${tr('carton', 'thùng')} ${p.cid} ${why(p)}</li>`)}${c.length > 5 ? html`<li>+${c.length - 5}</li>` : ''}</ul></div></div>`; })()}
+    ${(s.refused || []).length > 0 && html`<div class="banner bad shell"><${Icon} name="alert" /><div><b>${tr(`The server refused ${s.refused.length} change${s.refused.length === 1 ? '' : 's'}`, `Máy chủ từ chối ${s.refused.length} thay đổi`)}</b> — ${tr('they are NOT in the shared database. A copy is kept on this phone: download it, tell the office, then redo the work.', 'các thay đổi này CHƯA có trong cơ sở dữ liệu chung. Một bản sao được giữ trên máy: tải về, báo văn phòng, rồi làm lại.')}
+      <ul>${s.refused.slice(0, 5).map((w) => html`<li>${w.docNo} (${w.kind === 'save' ? tr('new / saved', 'tạo / lưu') : tr('change', 'thay đổi')}) · ${new Date(w.at).toLocaleString('en-GB')} · ${w.error}</li>`)}</ul>
+      <div class="banner-actions"><button class="btn secondary small" onClick=${() => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(s.refused, null, 2)], { type: 'application/json' })); a.download = 'refused-changes.json'; a.click(); }}>${tr('Download a copy', 'Tải bản sao')}</button>
+        <button class="btn ghost small" onClick=${() => { if (confirm(tr('Remove this list? Only after the office has the copy.', 'Xóa danh sách này? Chỉ khi văn phòng đã có bản sao.'))) dismissRefused(); }}>${tr('Checked, remove', 'Đã kiểm tra, xóa')}</button></div></div></div>`}
+    ${s.mode === 'cloud' && s.sync.error && s.sync.error !== 'permission' && s.sync.error !== 'refused' && html`<div class="banner bad shell"><${Icon} name="alert" />${tr(`The server refused a change (${s.sync.error}). It is NOT in the shared database. Write down what you saved last and tell the office.`, `Máy chủ từ chối một thay đổi (${s.sync.error}). Thay đổi này CHƯA có trong cơ sở dữ liệu chung. Ghi lại thao tác vừa lưu và báo văn phòng.`)}</div>`}
     ${s.mode === 'cloud' && s.sync.error === 'permission' && html`<div class="banner bad shell"><${Icon} name="alert" />${tr('The database refused access. Check the Firestore rules (see docs/SETUP.md) or sign in again.', 'Cơ sở dữ liệu từ chối truy cập. Kiểm tra Firestore rules (xem docs/SETUP.md) hoặc đăng nhập lại.')}</div>`}
     <main id="main" class="shell" tabindex="-1">${view}</main>
     <nav class="bottombar" aria-label=${tr('Main', 'Chính')}>

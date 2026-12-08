@@ -680,23 +680,41 @@ export function moveCarton(c, r, s) {
 const recOrder = (a, b) => (a.date || '').localeCompare(b.date || '') || (a.createdAt || 0) - (b.createdAt || 0);
 
 // withUsed: also list raw-material units given in full to Production (flag `used`), e.g. to scan them back.
-export function currentStock(records, { withUsed = false } = {}) {
+// onProblem: called for every scan that took something that was not there when it happened (two phones
+// using the same carton offline, review #4): { rec, cid, why: 'gone' | 'otherWh' | 'tooMuch' | 'used', by }.
+export function currentStock(records, { withUsed = false, onProblem = null } = {}) {
   const live = [...records].filter((r) => r.status !== 'void' && !r.deleted).sort(recOrder);
   const now = new Map();
   for (const r of live) {
     if (r.type === 'shipment' || r.type === 'putaway') continue;
     for (const c of recordCartons(r)) now.set(c.id, { cid: c.id, code: c.code, ref: c.ref || '', desc: c.desc || '', unit: c.unit, qty: c.qty, wh: r.toWh, loc: normLoc(c.location), date: r.date, inDate: c.stockInDate || r.date, recId: r.id });
   }
+  const left = new Map(); // cid → record that took it out of stock
   for (const r of live) {
+    const takes = r.type === 'shipment' || (r.type === 'transfer' && !r.ret);
     for (const s of r.scans || []) {
       const c = now.get(s.cid);
+      if (onProblem && takes) {
+        if (!c) { if (left.has(s.cid)) onProblem({ rec: r, cid: s.cid, why: 'gone', by: left.get(s.cid) }); }
+        else if (c.used) onProblem({ rec: r, cid: s.cid, why: 'used', by: live.find((x) => x.id === c.used.recId) });
+        else if (r.fromWh && c.wh !== r.fromWh) onProblem({ rec: r, cid: s.cid, why: 'otherWh', wh: c.wh });
+        else if (s.qty !== undefined && s.qty !== null && s.qty !== '' && num(s.qty) > num(c.qty) + 1e-9) onProblem({ rec: r, cid: s.cid, why: 'tooMuch', had: num(c.qty), took: num(s.qty) });
+      }
       if (!c) continue;
       const res = moveCarton(c, r, s);
-      if (res === 'gone') now.delete(s.cid);
+      if (res === 'gone') { now.delete(s.cid); left.set(s.cid, r); }
       else if (res !== 'skip' && (r.type === 'putaway' || (r.type === 'transfer' && c.wh === r.toWh))) c.date = r.date;
     }
   }
   return withUsed ? [...now.values()] : [...now.values()].filter((c) => !c.used);
+}
+
+// Every record that took a carton (or more of it) than was there at that moment, e.g. after two phones
+// worked offline on the same carton. Shown as a red warning until someone voids the wrong record (review #4).
+export function stockConflicts(records) {
+  const out = [];
+  currentStock(records, { withUsed: true, onProblem: (p) => out.push(p) });
+  return out;
 }
 
 // What scanning one carton does on the record being filled in (review #6, #13, #46). A scan the app refuses

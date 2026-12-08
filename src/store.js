@@ -3,7 +3,7 @@
 import { useLayoutEffect, useState } from '../vendor/preact-htm.js';
 import { FIREBASE_CONFIG } from './config.js';
 import { newId, norm, num, clean, incrementDocNo, today } from './util.js';
-import { recordCartons, findCartonInRecord, split, currentStock, dependants, historyProblems, recheckRecord } from './model.js';
+import { recordCartons, findCartonInRecord, split, currentStock, dependants, historyProblems, recheckRecord, stockConflicts } from './model.js';
 import { tr } from './i18n.js';
 
 // Practice mode: open the app with ?practice=1 and this device runs on its own copy, saved only in
@@ -15,7 +15,17 @@ export const PRACTICE = (() => {
     return !!localStorage.getItem('ilp.practice');
   } catch { return false; }
 })();
-const CLOUD = PRACTICE ? null : FIREBASE_CONFIG;
+// Test database (developers only): on this computer, ?emu=8085 uses the local Firestore emulator under a
+// made-up "demo-" project, so tests can never reach the live database. Ignored on any other address.
+export const EMULATOR = (() => {
+  try {
+    if (!['127.0.0.1', 'localhost'].includes(location.hostname)) return 0;
+    return Number(new URLSearchParams(location.search).get('emu')) || 0;
+  } catch { return 0; }
+})();
+const CLOUD = EMULATOR ? { projectId: 'demo-ilp-test', apiKey: 'demo-key', appId: 'demo-app' } : PRACTICE ? null : FIREBASE_CONFIG;
+// Each mode keeps its own list of refused changes (live, practice, test database).
+const REFUSED_KEY = 'ilp.refused' + (EMULATOR ? '.test' : PRACTICE ? '.practice' : '');
 export const setPractice = (on) => { location.href = location.pathname + '?practice=' + (on ? '1' : '0') + '#/'; };
 
 export const GROUP_WAREHOUSES = [
@@ -68,6 +78,8 @@ export const state = {
   user: null,
   sync: { online: navigator.onLine, pending: 0, synced: !CLOUD, error: null },
   records: new Map(),
+  // Changes the server refused (review #8): kept on this phone, even after a restart, until someone checks them.
+  refused: (() => { try { return JSON.parse(localStorage.getItem(REFUSED_KEY) || '[]'); } catch { return []; } })(),
   items: new Map(),
   itemsMeta: null,
   settings: structuredClone(DEFAULT_SETTINGS),
@@ -341,6 +353,24 @@ export function deleteRecord(id) {
 }
 
 // Other active records that scanned cartons belonging to this record (they would lose the carton details).
+// Records that took a carton that was no longer there (two phones offline, review #4). Recomputed only when
+// the records change.
+let conflictKey = '', conflictList = [];
+export function conflicts() {
+  let rev = 0, last = 0;
+  for (const r of state.records.values()) { rev += r.rev || 0; last = Math.max(last, r.updatedAtClient || 0, r.updatedAt || 0); }
+  const key = `${state.records.size}:${rev}:${last}`;
+  if (key !== conflictKey) { conflictKey = key; conflictList = stockConflicts([...state.records.values()]); }
+  return conflictList;
+}
+
+export function dismissRefused() {
+  state.refused = [];
+  try { localStorage.removeItem(REFUSED_KEY); } catch {}
+  if (state.sync.error === 'refused') state.sync = { ...state.sync, error: null };
+  emit();
+}
+
 export function recordsUsingCartonsOf(id, opts) {
   return dependants([...state.records.values()], id, opts);
 }
@@ -435,9 +465,8 @@ const hooks = {
     for (const { id, data } of list) {
       if (data.deleted) { state.records.delete(id); deletedIds.add(id); continue; }
       if (deletedIds.has(id)) continue;
-      const local = state.records.get(id);
-      // Keep a newer local edit that has not reached the server yet.
-      if (local && (local.rev || 0) > (data.rev || 0)) continue;
+      // Always take what the database sends: Firestore already includes this phone's own unsent changes in it.
+      // (A check "keep the local copy if its rev is higher" hid other phones' edits, emulator test 8 Dec 2026.)
       state.records.set(id, { ...data, id });
     }
     emit();
@@ -457,6 +486,15 @@ const hooks = {
     emit();
   },
   onStatus(s) { state.sync = { ...state.sync, ...s }; emit(); },
+  onRefused(w) {
+    const rec = state.records.get(w.id);
+    state.refused = [...state.refused, { ...w, docNo: rec?.docNo || w.data?.docNo || w.id, type: rec?.type || w.data?.type || '' }];
+    try { localStorage.setItem(REFUSED_KEY, JSON.stringify(state.refused)); } catch {}
+    // A new record the server refused is not in the shared database: do not count it on this phone either.
+    if (w.kind === 'save' && rec && (rec.rev || 0) <= 1) state.records.delete(w.id);
+    state.sync = { ...state.sync, error: 'refused' };
+    emit();
+  },
   onNeedLogin(v) { state.needLogin = v; if (v) state.ready = true; emit(); },
   onUser(u) { state.user = u; emit(); },
 };
@@ -467,7 +505,7 @@ export async function init() {
   try {
     if (CLOUD) {
       backend = await import('./db/firebase.js');
-      await backend.start(CLOUD, hooks);
+      await backend.start(CLOUD, hooks, EMULATOR);
     } else {
       backend = await import('./db/local.js');
       await backend.start(hooks);

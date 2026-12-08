@@ -15,7 +15,7 @@
 <p>Open this page from the local server (e.g. http://127.0.0.1:8765/tests/run.html). Every line should be green.</p>
 <div id="out"></div>
 <script type="module">
-  import { split, notation, packingRows, totals, movementBlocks, recordCartons, fmtWO, validate, handNotation, perCartonNotation, receiptState, hasReceipt, scanGroups, packingListLines, cartonPallet, excelDate, pickFromLines, pickProgress, currentStock, stockByLocation, rackOf, locLabel, cartonLedger, stockDataRows, STOCK_DATA_HEADER, textToLines, linesToTable, docNum, parseDims, docPO, pickSuggest, pickPlan, docSupplier, docNumber, qrInRows, STOCK_IN_HEADER, looseLines, closestCode, supplierStickerRows, supplierEmail, shelfCount, expandLocs, locParts, openingSort, openingChecks, recKind, moveCarton, shelvesAlreadyStocked, qtyText, mergeUnits, scanDecision, returnRoom, UNITS, dependants, checkScans, historyProblems } from '../src/model.js';
+  import { split, notation, packingRows, totals, movementBlocks, recordCartons, fmtWO, validate, handNotation, perCartonNotation, receiptState, hasReceipt, scanGroups, packingListLines, cartonPallet, excelDate, pickFromLines, pickProgress, currentStock, stockByLocation, rackOf, locLabel, cartonLedger, stockDataRows, STOCK_DATA_HEADER, textToLines, linesToTable, docNum, parseDims, docPO, pickSuggest, pickPlan, docSupplier, docNumber, qrInRows, STOCK_IN_HEADER, looseLines, closestCode, supplierStickerRows, supplierEmail, shelfCount, expandLocs, locParts, openingSort, openingChecks, recKind, moveCarton, shelvesAlreadyStocked, qtyText, mergeUnits, scanDecision, returnRoom, UNITS, dependants, checkScans, historyProblems, stockConflicts } from '../src/model.js';
   import { incrementDocNo, norm, num } from '../src/util.js';
   import { parseScan, cartonPayload, locationPayload } from '../src/qr.js';
   import { DEFAULT_SETTINGS } from '../src/store.js';
@@ -457,6 +457,11 @@
     const sh40b = shipQ(40);
     eq('N1: lines renumbered under a shipment → blocked', historyProblems([{ ...R, lines: [{ ...R.lines[0], ln: 2 }] }, sh40b], 'REVIN001', [R, sh40b]).map((p) => p.rec.id), ['REVSH001']);
     eq('N1: quantity cut below what was shipped → blocked', historyProblems([{ ...R, lines: [{ ...R.lines[0], qty: 30 }] }, shipQ(40)], 'REVIN001', [R, shipQ(40)]).length, 1);
+    // Emulator test 8 Dec 2026 (#4): two phones offline each ship 70 of the same 100 → the second is flagged
+    const offA = shipQ(70, { id: 'EMUSHA01', docNo: 'SH-A', createdAt: 5 }), offB = shipQ(70, { id: 'EMUSHB01', docNo: 'SH-B', createdAt: 6 });
+    eq('#4 two offline phones took 140 of 100 → the later record is flagged', stockConflicts([R, offA, offB]).map((p) => [p.rec.id, p.why, p.had, p.took]), [['EMUSHB01', 'tooMuch', 30, 70]]);
+    eq('#4 after voiding it, no conflict', stockConflicts([R, offA, { ...offB, status: 'void' }]), []);
+    eq('#4 a carton shipped twice in full is flagged', stockConflicts([R, shipQ(100, { id: 'EMUSHC01' }), shipQ(100, { id: 'EMUSHD01', createdAt: 7 })]).map((p) => [p.rec.id, p.why]), [['EMUSHD01', 'gone']]);
     // N4: the plan for a 200 request where carton 2 replaced carton 1: one more carton from stock, no shortage
     const plan4 = pickPlan({ fromWh: 'PACK', pick: [{ code: 'ITEM1', qty: 200 }], scans: [{ cid: C(2), code: 'ITEM1', qty: 100, full: 100 }] }, currentStock([R]));
     eq('N4: one plan: 100 more from stock, nothing short', [plan4.rows.reduce((a, g) => a + g.qty, 0), plan4.short.length], [100, 0]);

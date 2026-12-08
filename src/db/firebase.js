@@ -21,7 +21,7 @@ let pending = 0;
 
 export const mode = 'cloud';
 
-export async function start(cfg, h) {
+export async function start(cfg, h, emulatorPort = 0) {
   hooks = h;
   const { initializeApp } = await import('../../vendor/firebase-app.js');
   fs = await import('../../vendor/firebase-firestore.js');
@@ -32,6 +32,11 @@ export async function start(cfg, h) {
     localCache: fs.persistentLocalCache({ tabManager: fs.persistentMultipleTabManager(), cacheSizeBytes: fs.CACHE_SIZE_UNLIMITED }),
     ignoreUndefinedProperties: true,
   });
+  // Developer test database only (see EMULATOR in store.js): never used on the live site.
+  if (emulatorPort && String(cfg.projectId).startsWith('demo-')) {
+    fs.connectFirestoreEmulator(db, '127.0.0.1', emulatorPort);
+    window.__emu = { fs, db, offline: () => fs.disableNetwork(db), online: () => fs.enableNetwork(db) };
+  }
 
   if (REQUIRE_LOGIN) {
     authApi = await import('../../vendor/firebase-auth.js');
@@ -133,31 +138,40 @@ async function listen() {
   await deltaListen('records', (list) => hooks.onRecords(list), true);
 }
 
-function track(promise) {
+// `what` = the record write, so a write the server refuses is kept on the phone and listed (review #8).
+function track(promise, what = null) {
   pending += 1;
   hooks.onStatus({ pending });
   if (db) watchQueue();
   return promise.then(
     (v) => { pending -= 1; hooks.onStatus({ pending }); return v; }, // a failure stays shown (review #9)
-    (e) => { pending -= 1; hooks.onStatus({ pending }); onErr(e); throw e; },
+    (e) => {
+      pending -= 1; hooks.onStatus({ pending });
+      if (what && hooks.onRefused) { console.error(e); hooks.onRefused({ ...what, error: e.code || e.message || String(e), at: Date.now() }); }
+      else onErr(e);
+      throw e;
+    },
   );
 }
 
 // Do NOT await these in the UI: when offline the promise only resolves once the write reaches the server.
 export function saveRecord(rec, { merge = false } = {}) {
-  return track(fs.setDoc(fs.doc(db, 'records', rec.id), { ...rec, updatedAt: fs.serverTimestamp() }, { merge }));
+  return track(fs.setDoc(fs.doc(db, 'records', rec.id), { ...rec, updatedAt: fs.serverTimestamp() }, { merge }), { id: rec.id, kind: 'save', data: rec });
 }
 
 // Change only some fields of a record, so a phone with an older copy never overwrites what another phone
 // did (review #18): e.g. a reprint must not erase a receipt confirmed elsewhere. `inc` = counters inside
 // `printed` to add 1 to; `push` = one history entry to add.
 export function patchRecord(id, fields, { inc = [], push = null } = {}) {
+  // updateDoc: each named field is replaced as a whole (no deep merge of old keys), "printed.x" adds 1 and
+  // the history line is added to the list. (setDoc with mergeFields was tried first: on the emulator it
+  // turned the +1 and the added line into plain values, losing counts and history, 8 Dec 2026.)
   const data = { ...fields, id, updatedAt: fs.serverTimestamp() };
-  if (inc.length) data.printed = Object.fromEntries(inc.map((k) => [k, fs.increment(1)]));
+  delete data.printed;
+  data.rev = fs.increment(1); // counted by the server, so two phones never send the same or a lower number
+  for (const k of inc) data['printed.' + k] = fs.increment(1);
   if (push) data.history = fs.arrayUnion(push);
-  // Each named field is replaced as a whole (not deep-merged), print counts are added one by one.
-  const fields_ = [...Object.keys(fields).filter((k) => k !== 'printed'), 'id', 'updatedAt', ...inc.map((k) => 'printed.' + k), ...(push ? ['history'] : [])];
-  return track(fs.setDoc(fs.doc(db, 'records', id), data, { mergeFields: [...new Set(fields_)] }));
+  return track(fs.updateDoc(fs.doc(db, 'records', id), data), { id, kind: 'change', data: { ...fields, ...(inc.length ? { printedPlusOne: inc } : {}), ...(push ? { historyLine: push } : {}) } });
 }
 
 const safeId = (code) => String(code).replace(/[/\s]+/g, '_');
