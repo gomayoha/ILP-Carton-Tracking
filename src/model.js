@@ -687,11 +687,24 @@ export const recOrder = (a, b) => (a.date || '').localeCompare(b.date || '') || 
 // onProblem: called for every scan that took something that was not there when it happened (two phones
 // using the same carton offline, review #4): { rec, cid, why: 'gone' | 'otherWh' | 'tooMuch' | 'used', by }.
 export function currentStock(records, { withUsed = false, onProblem = null } = {}) {
+  const { now, owed } = replayStock(records, { onProblem, make: (c, r) => ({ cid: c.id, code: c.code, ref: c.ref || '', desc: c.desc || '', unit: c.unit, qty: c.qty, wh: r.toWh, loc: normLoc(c.location), date: r.date, inDate: c.stockInDate || r.date, recId: r.id }) });
+  const out = withUsed ? [...now.values()] : [...now.values()].filter((c) => !c.used);
+  // What is still out at Production per GR (cid|warehouse → { GR: qty }): returnRoom reads it from here, so the
+  // check while scanning / saving and the stock replay use the same numbers (review N17).
+  Object.defineProperty(out, 'owed', { value: owed, enumerable: false });
+  return out;
+}
+
+// The ONE replay of every movement (review N15): the stock screen (currentStock), the conflict list
+// (stockConflicts) and the Stock data Excel (cartonLedger) all come from here, so a return that brought back
+// more than was out is capped the same way everywhere. `make(carton, record)` builds the carton entry;
+// `onGone(entry, record)` is told when a carton leaves stock (shipped in full).
+function replayStock(records, { onProblem = null, make, onGone = null }) {
   const live = [...records].filter((r) => r.status !== 'void' && !r.deleted).sort(recOrder);
   const now = new Map();
   for (const r of live) {
     if (r.type === 'shipment' || r.type === 'putaway') continue;
-    for (const c of recordCartons(r)) now.set(c.id, { cid: c.id, code: c.code, ref: c.ref || '', desc: c.desc || '', unit: c.unit, qty: c.qty, wh: r.toWh, loc: normLoc(c.location), date: r.date, inDate: c.stockInDate || r.date, recId: r.id });
+    for (const c of recordCartons(r)) now.set(c.id, make(c, r));
   }
   const left = new Map(); // cid → record that took it out of stock
   // Pieces given out under each GR from a unit that stayed on its shelf, not back yet: cid|warehouse → { GR: qty }.
@@ -711,13 +724,12 @@ export function currentStock(records, { withUsed = false, onProblem = null } = {
       if (r.type === 'transfer' && r.ret) {
         const gr = grKey(r.reqNo);
         const typed = s.qty !== undefined && s.qty !== null && s.qty !== '';
+        // A return without a GR (v1.10.0 allowed it) cannot say which issue it belongs to: nothing comes back
+        // and it is listed in the red banner for the office to void and re-enter with its GR. Never guessed (review N17).
         let room = 0;
-        if (!c) room = 0;
-        else if (c.used) room = c.used.from === r.toWh && (!gr || grKey(c.used.req) === gr) ? num(c.qty) : 0;
-        else if (c.wh === r.toWh) {
-          const m = owed.get(s.cid + '|' + r.toWh) || {};
-          room = gr ? num(m[gr]) : Object.values(m).reduce((a, v) => a + num(v), 0); // no GR: older returns only
-        }
+        if (!c || !gr) room = 0;
+        else if (c.used) room = c.used.from === r.toWh && grKey(c.used.req) === gr ? num(c.qty) : 0;
+        else if (c.wh === r.toWh) room = num((owed.get(s.cid + '|' + r.toWh) || {})[gr]);
         const want = c && c.used && !typed ? num(c.qty) : num(s.qty);
         if (want > room + 1e-9) {
           if (onProblem) onProblem({ rec: r, cid: s.cid, why: 'returnOver', had: round(room, 3), took: round(want, 3) });
@@ -726,8 +738,7 @@ export function currentStock(records, { withUsed = false, onProblem = null } = {
         }
         if (c && !c.used && c.wh === r.toWh) {
           const k = s.cid + '|' + r.toWh, m = owed.get(k) || {};
-          let back = num(s.qty);
-          for (const g of gr ? [gr] : Object.keys(m)) { const t = Math.min(back, num(m[g])); m[g] = round(num(m[g]) - t, 3); back = round(back - t, 3); }
+          m[gr] = round(Math.max(0, num(m[gr]) - num(s.qty)), 3);
           owed.set(k, m);
         }
       }
@@ -739,11 +750,11 @@ export function currentStock(records, { withUsed = false, onProblem = null } = {
       }
       if (!c) continue;
       const res = moveCarton(c, r, s);
-      if (res === 'gone') { now.delete(s.cid); left.set(s.cid, r); }
+      if (res === 'gone') { now.delete(s.cid); left.set(s.cid, r); if (onGone) onGone(c, r); }
       else if (res !== 'skip' && (r.type === 'putaway' || (r.type === 'transfer' && c.wh === r.toWh))) c.date = r.date;
     }
   }
-  return withUsed ? [...now.values()] : [...now.values()].filter((c) => !c.used);
+  return { now, owed };
 }
 
 // Every record that took a carton (or more of it) than was there at that moment, e.g. after two phones
@@ -820,7 +831,10 @@ export function scanIssues(rec, stock, { rooms = {} } = {}) {
   // sig = the movement behind a yes/no problem (carton, quantity, item, unit, warehouses): an old problem of
   // that kind is only excused while the movement stays exactly the same (review N12).
   let sig = '';
-  const add = (key, d, en, vi) => errors.push({ key, d: round(num(d), 3), sig, msg: tr(en, vi) });
+  // took = how much physically moves behind the problem (review N16): an old overage is only excused while
+  // both the overage AND the amount taken stay the same or get smaller.
+  let took = 0;
+  const add = (key, d, en, vi) => errors.push({ key, d: round(num(d), 3), took: round(num(took), 3), sig, msg: tr(en, vi) });
   const byId = new Map(stock.map((c) => [c.cid, c]));
   const seen = new Set();
   const got = new Map();
@@ -830,6 +844,7 @@ export function scanIssues(rec, stock, { rooms = {} } = {}) {
     const c = byId.get(s.cid);
     const q = s.qty === undefined || s.qty === null ? (c ? num(c.qty) : 0) : num(s.qty);
     sig = JSON.stringify([s.cid, s.qty ?? null, s.code || '', s.unit || '', rec.fromWh || '', rec.toWh || '', rec.loc || '', rec.reqNo || '']);
+    took = q;
     got.set(s.code, round((got.get(s.code) || 0) + q, 3));
     // The carton must still be the item and unit it was scanned as (its line may have been changed since, review #6).
     if (c && (rec.ret || !c.used) && s.code && c.code !== s.code) add('code|' + s.cid, 1, `Carton ${s.cid} was scanned as ${s.code} but is now ${c.code}. Scan it again.`, `Thùng ${s.cid} được quét là ${s.code} nhưng nay là ${c.code}. Hãy quét lại.`);
@@ -848,6 +863,7 @@ export function scanIssues(rec, stock, { rooms = {} } = {}) {
   if ((rec.pick || []).length && rec.type === 'shipment') {
     const want = new Map(rec.pick.map((p) => [p.code, num(p.qty)]));
     for (const [code, q] of got) {
+      took = q;
       if (!want.has(code)) add('pickNot|' + code, q, `${code} is not on the pick list. Remove its cartons.`, `${code} không có trong danh sách lấy hàng. Hãy xóa các thùng đó.`);
       else if (q > want.get(code)) add('pickOver|' + code, q - want.get(code), `${code}: ${fmtQ(q)} taken but ${fmtQ(want.get(code))} asked. Take less from the last carton.`, `${code}: lấy ${fmtQ(q)} nhưng chỉ yêu cầu ${fmtQ(want.get(code))}. Lấy ít hơn từ thùng cuối.`);
     }
@@ -862,8 +878,7 @@ const fmtQ = (v) => String(round(num(v), 3));
 export function returnRoom(records, cid, toWh, fromWh = 'PRO', stockWithUsed = null, reqNo = '') {
   const now = (stockWithUsed || currentStock(records, { withUsed: true })).find((c) => c.cid === cid);
   if (!now) return { room: 0, onShelf: false, now: null };
-  // Room is always per GR (review N6): no GR = nothing can come back. A return saved without a GR (older
-  // versions allowed it) still counts against every GR, so it can never be returned a second time.
+  // Room is always per GR (review N6): no GR = nothing can come back.
   const gr = clean(reqNo).toUpperCase();
   if (!gr) return { room: 0, onShelf: !(now.used || now.wh === fromWh) && now.wh === toWh, now, noGr: true };
   const grOf = (r) => clean(r.reqNo).toUpperCase();
@@ -877,17 +892,10 @@ export function returnRoom(records, cid, toWh, fromWh = 'PRO', stockWithUsed = n
     return { room: num(now.qty), onShelf: false, now };
   }
   if (now.wh !== toWh) return { room: 0, onShelf: false, now }; // in some other warehouse: not a leftover
-  // Still on its shelf: only pieces given out FROM THIS warehouse (and this GR) and not back yet.
-  let out = 0;
-  for (const r of records) {
-    if (r.status === 'void' || r.deleted || r.type !== 'transfer') continue;
-    for (const s of r.scans || []) {
-      if (s.cid !== cid) continue;
-      if (r.issue && r.fromWh === toWh && sameGr(r) && num(s.full) > 0 && num(s.qty) < num(s.full)) out += num(s.qty);
-      if (r.ret && r.toWh === toWh && (sameGr(r) || !grOf(r)) && s.onShelf) out -= num(s.qty);
-    }
-  }
-  return { room: Math.max(0, round(out, 3)), onShelf: true, now };
+  // Still on its shelf: only pieces given out FROM THIS warehouse under this GR and not back yet, exactly as
+  // the stock replay counts them (review N17: one rule for scanning, saving and the stock figures).
+  const owed = (stockWithUsed && stockWithUsed.owed) || currentStock(records, { withUsed: true }).owed;
+  return { room: Math.max(0, round(num((owed.get(cid + '|' + toWh) || {})[gr]), 3)), onShelf: true, now };
 }
 
 // A record checked at ITS place in the history (review N7): only records before it in the one fixed order
@@ -925,7 +933,7 @@ export function historyProblems(records, id, oldRecords = null) {
       // them is exactly as it was; any change to it must fix the problem first (review N12).
       const was = new Map();
       for (const x of recheckIssues(old, oldRecords)) was.set(x.key, x);
-      errs = errs.filter((x) => { const o = was.get(x.key); if (!o) return true; return NUMERIC_ISSUES.has(x.key.split('|')[0]) ? x.d > o.d + 1e-9 : x.sig !== o.sig; });
+      errs = errs.filter((x) => { const o = was.get(x.key); if (!o) return true; return NUMERIC_ISSUES.has(x.key.split('|')[0]) ? x.d > o.d + 1e-9 || x.took > num(o.took) + 1e-9 : x.sig !== o.sig; });
     }
     if (errs.length) out.push({ rec: D, errors: errs.map((x) => x.msg), self: D.id === id });
   }
@@ -1050,31 +1058,27 @@ const UNIT_OUT = { piece: 'pcs' };
 
 // Every labelled carton with where it is now, or when / how it was shipped.
 export function cartonLedger(records, { whName = (c) => c } = {}) {
-  const live = [...records].filter((r) => r.status !== 'void' && !r.deleted).sort(recOrder);
-  const all = new Map();
-  for (const r of live) {
-    if (r.type === 'shipment' || r.type === 'putaway') continue;
-    for (const c of recordCartons(r)) {
-      all.set(c.id, {
+  const all = [];
+  replayStock(records, {
+    onGone: (c, r) => { c.shipped = { date: r.shipDate || r.date, invoice: r.docNo, customer: r.customer || '', po: (r.scanPo || {})[c.code] || '' }; },
+    make: (c, r) => {
+      const e = {
         cid: c.id, code: c.code, ref: c.ref || '', desc: c.desc || '', unit: c.unit, qty: c.qty,
         entity: c.entity || whName(r.toWh), wh: r.toWh, loc: normLoc(c.location),
         l: c.l, w: c.w, h: c.h, nw: c.nw, gw: c.gw,
         inDate: c.stockInDate || r.date, po: c.po || fmtWO(c.wo) || (r.type === 'inbound' ? r.extRef || '' : ''),
         supCode: c.supplierCode || (r.type === 'handoff' ? 'production' : ''), supName: c.supplierName || (r.type === 'inbound' ? r.supplier || '' : r.type === 'handoff' ? 'production' : whName(r.fromWh)),
         shipped: null,
-      });
-    }
-  }
-  for (const r of live) {
-    for (const s of r.scans || []) {
-      const c = all.get(s.cid);
-      if (!c || c.shipped) continue;
-      if (moveCarton(c, r, s) === 'gone') c.shipped = { date: r.shipDate || r.date, invoice: r.docNo, customer: r.customer || '', po: (r.scanPo || {})[c.code] || '' };
-    }
-  }
+      };
+      all.push(e);
+      return e;
+    },
+  });
   // Raw materials used up at Production: out of stock, "Shipping Docs" = the request number (GR).
-  for (const c of all.values()) if (c.used && !c.shipped) { c.shipped = { date: c.used.date, invoice: c.used.req, customer: 'Production', po: '' }; delete c.used; }
-  return [...all.values()];
+  for (const c of all) if (c.used && !c.shipped) { c.shipped = { date: c.used.date, invoice: c.used.req, customer: 'Production', po: '' }; delete c.used; }
+  // The same carton ID made twice (should never happen): listed once, the last one, as on the stock screen.
+  const seen = new Map(); for (const c of all) seen.set(c.cid, c);
+  return [...seen.values()];
 }
 
 export function stockDataRows(ledger, { wh, inStockOnly = false } = {}) {

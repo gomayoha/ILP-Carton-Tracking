@@ -4,7 +4,7 @@ import { html, useState, useRef } from '../../vendor/preact-htm.js';
 import { tr } from '../i18n.js';
 import { useStore, getRecord, findCarton, voidRecord, restoreRecord, deleteRecord, recordsUsingCartonsOf, statusBlockers, markPrinted, toast, docNoTaken, confirmReceipt, clearReceipt } from '../store.js';
 import { Icon, Btn, Chip, PageHead, Confirm, Empty, Modal, Field, Input } from '../components.js';
-import { CountResult } from './record-form.js';
+import { CountResult, editDraft } from './record-form.js';
 import { typeName, totals, recordCartons, scanGroups, notation, unitLabel, fmtWO, packingRows, movementBlocks, warehouse, hasReceipt, receiptState, expectedCartonIds, pickProgress, supplierStickerRows, supplierEmail, currentStock, qtyText } from '../model.js';
 import { fmtDate, fmtDateTime, fmtNum, fmtDec, num, toTSV, copyText, go } from '../util.js';
 import { printChangedLabels, printLabels, printSlip, printPackingList, printPickList, pickListData, labelHTML, printSupplierPack } from '../print.js';
@@ -176,6 +176,7 @@ export function RecordView({ id }) {
 
     ${rc && rc.status === 'received' && html`<div class=${'banner ' + (rc.missing ? 'warn' : 'info')}><${Icon} name="check" /><div>${tr('Received by', 'Người nhận')} <b>${rc.by}</b> · ${fmtDateTime(rc.at)} — ${rc.counted} / ${rc.expected} ${tr('cartons counted', 'thùng đã đếm')}${rc.missing ? '. ' + tr('Missing cartons need a follow-up with production.', 'Thùng thiếu cần làm rõ với bộ phận sản xuất.') : ''}${rec.receipt?.markedAll ? html` · <b>${tr('marked without scanning', 'đánh dấu không quét')}</b>` : ''}${rec.receipt?.note ? ' · ' + rec.receipt.note : ''} <button class="link small" onClick=${() => { try { clearReceipt(rec.id); } catch (e) { toast(e.message || String(e), 'bad', 8000); } }}>${tr('Undo receipt', 'Hủy xác nhận')}</button></div></div>`}
     ${rec.count && rec.countResult && html`<${CountResult} res=${rec.countResult} />`}
+    ${(() => { const d = editDraft(rec.id); return d && html`<div class="banner warn"><${Icon} name="edit" /><div><b>${tr('Unsaved changes on this phone', 'Thay đổi chưa lưu trên máy này')}</b> (${fmtDateTime(d.at)}) — ${tr('they are NOT in the shared database yet.', 'các thay đổi này CHƯA có trong cơ sở dữ liệu chung.')} <a class="link" href=${'#/r/' + rec.id + '/edit'}>${tr('Open them and save', 'Mở và lưu')}</a></div></div>`; })()}
     ${voided && html`<div class="banner bad"><${Icon} name="ban" /><div><b>${tr('Voided', 'Đã hủy')}</b> ${rec.voidedAt ? fmtDateTime(rec.voidedAt) : ''} — ${rec.voidReason}. ${tr('Its labels will show as voided when scanned.', 'Nhãn của chứng từ này sẽ báo đã hủy khi quét.')}</div></div>`}
 
     <div class="toolbar">

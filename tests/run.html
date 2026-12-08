@@ -214,7 +214,7 @@
     eq('issue: … but can still be found to scan it back', [u1.wh, u1.qty, u1.used.req], ['PRO', 100, 'GR 05.2026']);
     eq('ledger: used-up roll shows as gone to Production with the GR number', (() => { const c = cartonLedger([rin, iss]).find((x) => x.cid === 'RAWIN001-1-1'); return [c.shipped.customer, c.shipped.invoice, c.shipped.date]; })(), ['Production', 'GR 05.2026', '2026-12-02']);
     eq('issue: part of a pack, the rest stays on its shelf (same QR)', [g1('RAWIN001-2-1').wh, g1('RAWIN001-2-1').loc, g1('RAWIN001-2-1').qty, g1('RAWIN001-2-1').opened], ['PRINT', 'A0102', 300, true]);
-    const ret = { id: 'RET00001', type: 'transfer', ret: true, fromWh: 'PRO', toWh: 'PRINT', date: '2026-12-03', createdAt: 3, status: 'active',
+    const ret = { id: 'RET00001', type: 'transfer', ret: true, reqNo: 'GR 05.2026', fromWh: 'PRO', toWh: 'PRINT', date: '2026-12-03', createdAt: 3, status: 'active',
       scans: [{ cid: 'RAWIN001-1-1', code: 'ROLL1', qty: 35, full: 100, unit: 'kg' }, { cid: 'RAWIN001-2-1', code: 'SHEET', qty: 50, full: 200, unit: 'piece' }] };
     const st2 = currentStock([rin, iss, ret]); const g2 = (id) => st2.find((c) => c.cid === id);
     eq('return: roll back with what is left, needs a shelf', [g2('RAWIN001-1-1').wh, g2('RAWIN001-1-1').loc, g2('RAWIN001-1-1').qty, g2('RAWIN001-1-1').opened], ['PRINT', '', 35, true]);
@@ -484,7 +484,10 @@
     eq('N6: a return without a GR cannot be saved', validate(retX('')).some((e) => /GR number of the issue/.test(e)), true);
     eq('N6: without a GR nothing can come back', returnRoom([X, issX], XC, 'PACK', 'PRO', null, '').room, 0);
     const oldRet = retX('', { id: 'R3RET000', docNo: 'RT0' });
-    eq('N6: an older return saved without a GR still counts → named return of the same 30 refused', selfErr([X, issX, oldRet, retX('GR1', { createdAt: 4 })], 'R3RET001', [X, issX, oldRet]), 1);
+    // Round 5 N17: an older return without a GR is never guessed: it brings nothing back and is flagged; the named
+    // return then brings the 30 back once (stock 100, never 130).
+    { const all = [X, issX, oldRet, retX('GR1', { createdAt: 4 })];
+      eq('N17: an older return without a GR brings nothing back and is flagged; the named return of the same 30 → stock 100', [historyProblems(all, 'R3RET001', [X, issX, oldRet]).length, currentStock(all).find((c) => c.cid === XC).qty, stockConflicts(all).map((p) => [p.why, p.rec.id])], [0, 100, [['returnOver', 'R3RET000']]]); }
     eq('N6: return scanned in kg against a unit in pieces → refused', scanIssues(retX('GR1', { scans: [{ ...retX('GR1').scans[0], unit: 'kg' }] }), currentStock([X, issX], { withUsed: true }), { rooms: { [XC]: 30 } }).map((x) => x.key), ['unit|' + XC]);
     // N7 checked at its own date and time
     eq('N7: a return dated before the receipt → refused', selfErr([X, issX, retX('GR1', { date: '2025-12-31' })], 'R3RET001', [X, issX]), 1);
@@ -559,6 +562,62 @@
     load(X, issX, cnt);
     eq('N10: the receipt still cannot be voided under the count (its labels)', statusBlockers(X.id, 'void').map((r) => r.id).includes('R3CNT001'), true);
     store.records = keep; store.settings = keepSet; store.sync = keepSync; store.mode = keepMode; __testBackend(null);
+  }
+
+  {
+    // ── ChatGPT round 5 counterexamples (synthetic: receipt ABCD1234, 1 Jan 2026, PACK, 100 pcs of X, carton A) ──
+    const RC = { id: 'ABCD1234', type: 'inbound', toWh: 'PACK', supplier: 'S', docNo: 'R5RC', date: '2026-01-01', createdAt: 1, status: 'active', lines: [{ ln: 1, code: 'X', qty: 100, ppc: 100, unit: 'piece', location: 'A0101' }] };
+    const A = 'ABCD1234-1-1';
+    const sc = (qty, extra = {}) => ({ cid: A, code: 'X', unit: 'piece', qty, full: 100, from: 'ABCD1234', ...extra });
+    const T = (id, extra) => ({ id, docNo: id, type: 'transfer', date: '2026-01-02', createdAt: 2, status: 'active', lines: [], ...extra });
+    const iss = (id, gr, q, full = 100, ca = 2) => T(id, { issue: true, reqNo: gr, fromWh: 'PACK', toWh: 'PRO', createdAt: ca, scans: [sc(q, { full })] });
+    const ret = (id, gr, q, ca) => T(id, { ret: true, reqNo: gr, fromWh: 'PRO', toWh: 'PACK', date: '2026-01-03', createdAt: ca, scans: [sc(q, { full: q, onShelf: true })] });
+    // Every place that shows a balance: stock screen / carton lookup (currentStock), Stock data Excel
+    // (cartonLedger → stockDataRows, quantity column), and the red conflict list.
+    const QTY_COL = STOCK_DATA_HEADER.indexOf('Pcs/carton');
+    const views = (recs) => {
+      const st = currentStock(recs).find((c) => c.cid === A);
+      const lg = cartonLedger(recs).find((c) => c.cid === A);
+      const row = stockDataRows(cartonLedger(recs), { wh: 'PACK', inStockOnly: true }).find((r) => r[4] === A);
+      return { screen: st ? st.qty : 'gone', ledger: lg.shipped ? 'shipped' : lg.qty, excel: row ? row[QTY_COL] : 'not listed', conflicts: stockConflicts(recs).map((p) => [p.rec.id, p.why, p.had, p.took]) };
+    };
+    const i1 = iss('R5ISS001', 'GR 1', 30);
+    // N15: two returns of 30 against 30 outstanding (merged history)
+    eq('N15: 30 + 30 back against 30 out → screen, ledger and Stock data Excel all 100, later return flagged', views([RC, i1, ret('R5RET001', 'GR 1', 30, 3), ret('R5RET002', 'GR 1', 30, 4)]), { screen: 100, ledger: 100, excel: 100, conflicts: [['R5RET002', 'returnOver', 0, 30]] });
+    eq('N15: 20 + 20 against 30 → all 100, later return had 10, took 20', views([RC, i1, ret('R5RET001', 'GR 1', 20, 3), ret('R5RET002', 'GR 1', 20, 4)]), { screen: 100, ledger: 100, excel: 100, conflicts: [['R5RET002', 'returnOver', 10, 20]] });
+    eq('N15: reversed input order → same figures', views([ret('R5RET002', 'GR 1', 30, 4), ret('R5RET001', 'GR 1', 30, 3), i1, RC]), { screen: 100, ledger: 100, excel: 100, conflicts: [['R5RET002', 'returnOver', 0, 30]] });
+    eq('N15: return under an invalid GR → nothing back anywhere, flagged', views([RC, i1, ret('R5RET001', 'GR 9', 30, 3)]), { screen: 70, ledger: 70, excel: 70, conflicts: [['R5RET001', 'returnOver', 0, 30]] });
+    eq('N15: unnamed first return + named return → all 100 (the unnamed one brings nothing and is flagged)', views([RC, i1, ret('R5RET001', '', 30, 3), ret('R5RET002', 'GR 1', 30, 4)]), { screen: 100, ledger: 100, excel: 100, conflicts: [['R5RET001', 'returnOver', 0, 30]] });
+    const ship = { id: 'R5SHP001', docNo: 'R5SHP001', type: 'shipment', customer: 'C', fromWh: 'PACK', date: '2026-01-04', createdAt: 5, status: 'active', scans: [{ cid: A, code: 'X', unit: 'piece', qty: 100, full: 100 }] };
+    eq('N15: later shipment of the 100 → gone on screen, shipped in the ledger, not in the in-stock Excel, no new conflict', views([RC, i1, ret('R5RET001', 'GR 1', 30, 3), ret('R5RET002', 'GR 1', 30, 4), ship]), { screen: 'gone', ledger: 'shipped', excel: 'not listed', conflicts: [['R5RET002', 'returnOver', 0, 30]] });
+    eq('N15: a later shipment of 130 (the phantom 30) is caught as taking more than was there', views([RC, i1, ret('R5RET001', 'GR 1', 30, 3), ret('R5RET002', 'GR 1', 30, 4), { ...ship, scans: [{ ...ship.scans[0], qty: 130 }] }]).conflicts.map((c) => c[1]), ['returnOver', 'tooMuch']);
+
+    // N17: two open GRs on one carton, plus a return without a GR: one rule everywhere, never guessed
+    const i2 = iss('R5ISS002', 'GR2', 30, 70, 3);
+    const legacy = ret('R5RET0L1', '', 30, 4);
+    const all = [RC, i1, i2, legacy];
+    eq('N17: return without a GR → nothing back (stock 40), flagged for the office', [currentStock(all).find((c) => c.cid === A).qty, stockConflicts(all).map((p) => [p.rec.id, p.why])], [40, [['R5RET0L1', 'returnOver']]]);
+    eq('N17: room per GR is the same at scanning / saving as in the replay (30 under GR 1, 30 under GR2)', [returnRoom(all, A, 'PACK', 'PRO', null, 'GR 1').room, returnRoom(all, A, 'PACK', 'PRO', null, 'GR2').room], [30, 30]);
+    const r2 = ret('R5RET002', 'GR2', 30, 5);
+    eq('N17: a later 30 under GR2 → allowed at save, replay agrees (70, only the legacy return flagged)', [historyProblems([...all, r2], r2.id, all), currentStock([...all, r2]).find((c) => c.cid === A).qty, stockConflicts([...all, r2]).map((p) => p.rec.id)], [[], 70, ['R5RET0L1']]);
+    const r2b = ret('R5RET003', 'GR2', 30, 6);
+    eq('N17: a second 30 under GR2 → refused at save AND capped in the replay (same rule)', [historyProblems([...all, r2, r2b], r2b.id, [...all, r2]).length, currentStock([...all, r2, r2b]).find((c) => c.cid === A).qty], [1, 70]);
+    eq('N17: reversed issue order → same rooms', [returnRoom([RC, i2, i1, legacy], A, 'PACK', 'PRO', null, 'GR 1').room, returnRoom([RC, i2, i1, legacy], A, 'PACK', 'PRO', null, 'GR2').room], [30, 30]);
+    const n1 = iss('R5ISS003', '2', 10, 100, 2), n2 = iss('R5ISS004', '10', 20, 90, 3);
+    eq('N17: numeric GR numbers ("2", "10") kept apart', [returnRoom([RC, n1, n2], A, 'PACK', 'PRO', null, '2').room, returnRoom([RC, n1, n2], A, 'PACK', 'PRO', null, '10').room], [10, 20]);
+    eq('N17: partial return under GR 1 (10 of 30) → 20 still out under GR 1', returnRoom([RC, i1, ret('R5RET004', 'GR 1', 10, 3)], A, 'PACK', 'PRO', null, 'gr  1 ').room, 20);
+
+    // N16: an old shipment took 30 against a pick of 20 (already over by 10)
+    const sh = { id: 'R5SH0001', docNo: 'R5SH0001', type: 'shipment', customer: 'C', fromWh: 'PACK', date: '2026-01-04', createdAt: 5, status: 'active', pick: [{ code: 'X', qty: 20 }], scans: [{ cid: A, code: 'X', unit: 'piece', qty: 30, full: 100 }] };
+    const ed = (pick, q, extra = {}) => ({ ...sh, pick: [{ code: 'X', qty: pick }], scans: [{ ...sh.scans[0], qty: q }], ...extra });
+    const hp = (next) => historyProblems([RC, next], sh.id, [RC, sh]).length;
+    eq('N16: pick 20 → 80 and scan 30 → 90 (still 10 over, 60 more taken) → refused', hp(ed(80, 90)), 1);
+    eq('N16 control: note-only edit of the old over-picked shipment → allowed', hp(ed(20, 30, { remark: 'checked' })), 0);
+    eq('N16 control: reduce 30 → 25 → allowed', hp(ed(20, 25)), 0);
+    eq('N16 control: correct to 20 → allowed (no problem left)', hp(ed(20, 20)), 0);
+    eq('N16 control: pick 20 → 80 and scan 30 → 80 (within the new list) → allowed', hp(ed(80, 80)), 0);
+    const ov = (q) => ({ ...sh, pick: [], scans: [{ ...sh.scans[0], qty: q }] });
+    eq('N16 control: an old "more than in the carton" (110 of 100) reduced to 105 → allowed; raised to 130 → refused', [historyProblems([RC, ov(105)], sh.id, [RC, ov(110)]).length, historyProblems([RC, ov(130)], sh.id, [RC, ov(110)]).length], [0, 1]);
   }
 
   // No connection = the app is covered by the "No connection" screen after a short wait (Yohan, 8 Dec 2026)

@@ -13,6 +13,13 @@ import { parsePackingListFile, downloadStockInTemplate, downloadPickList, wareho
 
 // Practice mode keeps its own drafts, so a practice draft never shows up in the real app.
 const draftKey = (type) => `ilp.draft.${PRACTICE ? 'practice.' : ''}new.${type}`;
+// Unsaved changes to a saved record (review N18): kept per record with the copy the form was opened on, so
+// they survive closing the page (e.g. Save refused for no connection) and are merged the same way on save.
+const editKey = (id) => `ilp.draft.${PRACTICE ? 'practice.' : ''}edit.${id}`;
+export function editDraft(id) {
+  try { const d = JSON.parse(localStorage.getItem(editKey(id)) || 'null'); return d && d.rec && d.base && d.rec.id === id ? d : null; } catch { return null; }
+}
+export function dropEditDraft(id) { try { localStorage.removeItem(editKey(id)); } catch {} }
 const unitOpts = () => UNITS.map((u) => ({ value: u.code, label: tr(u.en, u.vi) }));
 
 function blankLine(ln) {
@@ -421,10 +428,14 @@ function PickList({ rec, setRec }) {
 export function RecordForm({ type: typeProp, editId, copyFrom }) {
   const s = useStore();
   const editing = editId ? getRecord(editId) : null;
+  const kept = useRef(undefined);
+  if (kept.current === undefined) kept.current = editing ? editDraft(editing.id) : null;
   // The record as it was when this form opened: only what the user changes from it is saved (review N3).
-  const baseRef = useRef(editing ? structuredClone(editing) : null);
+  // Unsaved changes restored from this phone keep the copy they started from (review N18).
+  const baseRef = useRef(editing ? structuredClone(kept.current ? kept.current.base : editing) : null);
   const [restored, setRestored] = useState(false);
   const [rec, setRec] = useState(() => {
+    if (editing && kept.current) { setTimeout(() => setRestored(true)); return kept.current.rec; }
     if (editing) return structuredClone(editing);
     if (copyFrom && getRecord(copyFrom)) {
       const src = structuredClone(getRecord(copyFrom));
@@ -467,6 +478,8 @@ export function RecordForm({ type: typeProp, editId, copyFrom }) {
 
   useEffect(() => {
     if (!editing) try { localStorage.setItem(draftKey(dKey), JSON.stringify(rec)); } catch {}
+    else if (JSON.stringify(rec) === JSON.stringify(baseRef.current)) dropEditDraft(rec.id);
+    else try { localStorage.setItem(editKey(rec.id), JSON.stringify({ rec, base: baseRef.current, at: Date.now() })); } catch {}
   }, [rec]);
 
   if (editId && !editing) return html`<div class="empty"><h4>${tr('Record not found', 'Không tìm thấy chứng từ')}</h4></div>`;
@@ -514,6 +527,7 @@ export function RecordForm({ type: typeProp, editId, copyFrom }) {
     catch (e) { setErrors(e.errors || [e.message || String(e)]); window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
     setErrors([]);
     if (!editing) try { localStorage.removeItem(draftKey(dKey)); } catch {}
+    else dropEditDraft(rec.id);
     toast(isCount ? tr(`Shelf ${saved.loc} counted: ${saved.countResult.found} of ${saved.countResult.expected} found, ${saved.countResult.missing.length} missing, ${saved.countResult.extra.length} extra.`, `Đã kiểm kê kệ ${saved.loc}: tìm thấy ${saved.countResult.found} / ${saved.countResult.expected}, thiếu ${saved.countResult.missing.length}, thừa ${saved.countResult.extra.length}.`)
       : isOpening ? tr(`Opening stock ${saved.docNo} saved: ${labels} stickers to print.`, `Đã lưu tồn đầu kỳ ${saved.docNo}: ${labels} nhãn cần in.`)
       : type === 'putaway' ? tr(`${saved.scans.length} cartons put on ${saved.loc}.`, `Đã xếp ${saved.scans.length} thùng lên ${saved.loc}.`) : tr(`${typeName(type)} ${saved.docNo} saved.`, `Đã lưu ${typeName(type).toLowerCase()} ${saved.docNo}.`));
@@ -531,6 +545,7 @@ export function RecordForm({ type: typeProp, editId, copyFrom }) {
   };
 
   const discardDraft = () => {
+    if (editing) { dropEditDraft(rec.id); baseRef.current = structuredClone(editing); setRec(structuredClone(editing)); setRestored(false); return; }
     try { localStorage.removeItem(draftKey(dKey)); } catch {}
     const r = newRecord(type);
     if (isCount) r.count = true;
@@ -556,7 +571,7 @@ export function RecordForm({ type: typeProp, editId, copyFrom }) {
 
   return html`
     <${PageHead} back=${editing ? '#/r/' + rec.id : '#/'} eyebrow=${editing ? tr('Edit', 'Sửa') : tr('New', 'Tạo mới')} title=${titles[0]} sub=${titles[1]} />
-    ${restored && html`<div class="banner info"><${Icon} name="undo" /><div>${tr('Your unsaved draft was restored.', 'Đã khôi phục bản nháp chưa lưu.')} <button class="link" onClick=${discardDraft}>${tr('Start fresh instead', 'Bắt đầu lại từ đầu')}</button></div></div>`}
+    ${restored && html`<div class="banner info"><${Icon} name="undo" /><div>${editing ? tr('Your unsaved changes to this record were restored from this phone. Save to send them.', 'Đã khôi phục các thay đổi chưa lưu của chứng từ này trên máy. Bấm Lưu để gửi.') : tr('Your unsaved draft was restored.', 'Đã khôi phục bản nháp chưa lưu.')} <button class="link" onClick=${discardDraft}>${editing ? tr('Throw them away', 'Bỏ các thay đổi') : tr('Start fresh instead', 'Bắt đầu lại từ đầu')}</button></div></div>`}
     ${printedBefore && html`<div class="banner warn"><${Icon} name="alert" /><div>${tr('Labels for this record were already printed. If you change quantities or pcs per carton, reprint the labels for those lines.', 'Nhãn của chứng từ này đã được in. Nếu thay đổi số lượng hoặc SL/thùng, hãy in lại nhãn cho các dòng đó.')}</div></div>`}
     ${errors.length > 0 && html`<div class="banner bad"><${Icon} name="alert" /><div><b>${tr('Please fix:', 'Vui lòng sửa:')}</b><ul>${errors.map((e) => html`<li>${e}</li>`)}</ul></div></div>`}
 
@@ -631,7 +646,7 @@ export function RecordForm({ type: typeProp, editId, copyFrom }) {
           : html`<div><b>${labels}</b><small>${tr('new labels', 'nhãn mới')}</small></div>`}
       </div>
       <div class="form-buttons">
-        <${Btn} onClick=${() => history.back()}>${tr('Cancel', 'Hủy')}</${Btn}>
+        <${Btn} onClick=${() => { if (editing && JSON.stringify(rec) !== JSON.stringify(baseRef.current) && !confirm(tr('Throw away your changes to this record?', 'Bỏ các thay đổi của chứng từ này?'))) return; if (editing) dropEditDraft(rec.id); history.back(); }}>${tr('Cancel', 'Hủy')}</${Btn}>
         <${Btn} onClick=${() => save(false)}>${tr('Save', 'Lưu')}</${Btn}>
         ${type === 'putaway' && html`<${Btn} kind="primary" icon="shelf" onClick=${() => save(false, true)}>${isCount ? tr('Save & count next shelf', 'Lưu & kiểm kệ tiếp theo') : tr('Save & next shelf', 'Lưu & kệ tiếp theo')}</${Btn}>`}
         ${labels > 0 && html`<${Btn} kind="primary" icon="printer" onClick=${() => save(true)}>${tr('Save & print labels', 'Lưu & in nhãn')}</${Btn}>`}
