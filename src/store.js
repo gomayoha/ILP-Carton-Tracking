@@ -260,7 +260,7 @@ export function newRecord(type) {
   // come from anywhere, so the origin is typed (review #53).
   if (type === 'shipment') {
     const w = (state.settings.warehouses || []).find((x) => x.code === rec.fromWh) || GROUP_WAREHOUSES.find((x) => x.code === rec.fromWh);
-    if (!rec.fromWh || (w && w.country === 'Vietnam')) rec.origin = state.settings.origin || 'VIETNAM';
+    if (rec.fromWh && w && w.country === 'Vietnam') rec.origin = state.settings.origin || 'VIETNAM';
   }
   return rec;
 }
@@ -287,7 +287,16 @@ export function saveRecord(rec, action = 'edited') {
   // The history gets only the new line added, for the same reason.
   // Void / restore and the last-print time have their own small updates too: an edit never sends them,
   // so an edit from an older copy cannot bring a voided record back (review #18).
-  if (prev) { const { receipt, printed, history, status, voidReason, voidedAt, lastPrintedAt, ...rest } = out; backend.patchRecord(out.id, rest, { push: history[history.length - 1] }).catch((e) => toast(`Sync error: ${e.message || e}`, 'bad', 6000)); }
+  // Only the fields this edit really changed are sent, so an edit made on an older copy cannot put back
+  // values another phone changed since (received by, remarks…). A removed field is sent as null.
+  if (prev) {
+    const { receipt, printed, history, status, voidReason, voidedAt, lastPrintedAt, ...rest } = out;
+    const changed = { id: out.id, rev: out.rev, updatedAtClient: out.updatedAtClient };
+    for (const k of new Set([...Object.keys(rest), ...Object.keys(prev)])) {
+      if (['receipt', 'printed', 'history', 'status', 'voidReason', 'voidedAt', 'lastPrintedAt', 'updatedAt', 'rev', 'updatedAtClient'].includes(k)) continue;
+      if (JSON.stringify(rest[k] ?? null) !== JSON.stringify(prev[k] ?? null)) changed[k] = rest[k] ?? null;
+    }
+    backend.patchRecord(out.id, changed, { push: history[history.length - 1] }).catch((e) => toast(`Sync error: ${e.message || e}`, 'bad', 6000)); }
   else backend.saveRecord(out).catch((e) => toast(`Sync error: ${e.message || e}`, 'bad', 6000));
   if (action !== 'voided' && action !== 'printed') learnFromRecord(out);
   return out;

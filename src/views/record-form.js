@@ -466,7 +466,7 @@ export function RecordForm({ type: typeProp, editId, copyFrom }) {
     const auto = state.settings.origin || 'VIETNAM';
     if (cur && cur !== auto) return cur;
     const w = (state.settings.warehouses || []).find((x) => x.code === whCode);
-    return !whCode || (w && w.country === 'Vietnam') ? auto : '';
+    return whCode && w && w.country === 'Vietnam' ? auto : '';
   };
   const setLine = (i, line) => setRec((r) => ({ ...r, lines: r.lines.map((l, j) => (j === i ? line : l)) }));
   const addLine = () => setRec((r) => ({ ...r, lines: [...r.lines, blankLine(r.nextLn)], nextLn: r.nextLn + 1 }));

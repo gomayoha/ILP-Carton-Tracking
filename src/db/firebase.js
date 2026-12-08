@@ -155,7 +155,9 @@ export function patchRecord(id, fields, { inc = [], push = null } = {}) {
   const data = { ...fields, id, updatedAt: fs.serverTimestamp() };
   if (inc.length) data.printed = Object.fromEntries(inc.map((k) => [k, fs.increment(1)]));
   if (push) data.history = fs.arrayUnion(push);
-  return track(fs.setDoc(fs.doc(db, 'records', id), data, { merge: true }));
+  // Each named field is replaced as a whole (not deep-merged), print counts are added one by one.
+  const fields_ = [...Object.keys(fields).filter((k) => k !== 'printed'), 'id', 'updatedAt', ...inc.map((k) => 'printed.' + k), ...(push ? ['history'] : [])];
+  return track(fs.setDoc(fs.doc(db, 'records', id), data, { mergeFields: [...new Set(fields_)] }));
 }
 
 const safeId = (code) => String(code).replace(/[/\s]+/g, '_');
