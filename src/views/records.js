@@ -40,7 +40,7 @@ export function RecordsPage({ query }) {
   else if (range === 'custom') { lo = from; hi = to; }
 
   const list = recordsList().filter((r) =>
-    (type === 'all' || (type === 'count' || type === 'opening' ? recKind(r) === type : r.type === type && recKind(r) === type)) &&
+    (type === 'all' || (['count', 'opening', 'issue', 'return'].includes(type) ? recKind(r) === type : r.type === type && recKind(r) === type)) &&
     (status === 'all' || (status === 'void' ? r.status === 'void' : r.status !== 'void')) &&
     (!lo || (r.date >= lo && r.date <= hi)) && matches(r, q));
 
@@ -59,7 +59,7 @@ export function RecordsPage({ query }) {
     toast(ok ? tr(`${blocks[0].rows.length} rows copied for ${blocks[0].wh.code}.`, `Đã sao chép ${blocks[0].rows.length} dòng cho ${blocks[0].wh.code}.`) : tr('Could not copy', 'Không sao chép được'), ok ? 'ok' : 'bad');
   };
 
-  const types = [['all', tr('All', 'Tất cả')], ['handoff', typeShort('handoff')], ['inbound', typeShort('inbound')], ['putaway', typeShort('putaway')], ['count', typeShort('count')], ['opening', typeShort('opening')], ['transfer', typeShort('transfer')], ['shipment', typeShort('shipment')]];
+  const types = [['all', tr('All', 'Tất cả')], ['handoff', typeShort('handoff')], ['inbound', typeShort('inbound')], ['putaway', typeShort('putaway')], ['count', typeShort('count')], ['opening', typeShort('opening')], ['issue', typeShort('issue')], ['return', typeShort('return')], ['transfer', typeShort('transfer')], ['shipment', typeShort('shipment')]];
   return html`
     <${PageHead} eyebrow=${tr('Records', 'Chứng từ')} title=${tr('All records', 'Tất cả chứng từ')}
       actions=${html`<a class="btn primary" href="#/new/handoff"><${Icon} name="plus" /><span>${tr('New handoff', 'Phiếu giao nhận mới')}</span></a>`} />

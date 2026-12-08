@@ -22,12 +22,16 @@ export const typeShort = (t) => ({
   putaway: tr('Put away', 'Xếp kệ'),
   count: tr('Stock count', 'Kiểm kê'),
   opening: tr('Opening stock', 'Tồn đầu kỳ'),
+  issue: tr('Issue to Production', 'Xuất cho sản xuất'),
+  return: tr('Return from Production', 'Trả về từ sản xuất'),
 }[t] || t);
 
 // What a record is, for lists and titles: a stock count is a put-away with count: true, opening stock
 // (existing stock labelled once, 30 Dec 2026) is a supplier receipt with opening: true. No new record
 // types, so the Firestore rules stay the same.
-export const recKind = (r) => (r.count ? 'count' : r.opening ? 'opening' : r.type);
+// Raw materials (workflow 6, Vietnam only) are transfers with issue: true (warehouse → Production, with
+// Production's request number "GR nn.yyyy") or ret: true (Production → warehouse, the leftovers).
+export const recKind = (r) => (r.count ? 'count' : r.opening ? 'opening' : r.issue ? 'issue' : r.ret ? 'return' : r.type);
 export const OPENING_SUPPLIER = 'Opening stock';
 
 export const UNITS = [
@@ -297,7 +301,8 @@ export function packingRows(rec) {
 
 // ── Receipt confirmation (warehouse counts what production handed over) ─────
 
-export const hasReceipt = (rec) => rec.type === 'handoff' || rec.type === 'transfer' || rec.type === 'inbound';
+// Raw materials to / from Production: the scan itself is the handover, no separate receipt.
+export const hasReceipt = (rec) => !rec.issue && !rec.ret && (rec.type === 'handoff' || rec.type === 'transfer' || rec.type === 'inbound');
 
 export function expectedCartonIds(rec) {
   return [...recordCartons(rec).map((c) => c.id), ...(rec.scans || []).map((s) => s.cid)];
@@ -373,6 +378,14 @@ export function movementBlocks(rec, settings) {
   } else if (rec.type === 'inbound') {
     const rows = movedGroups(rec, { perLine: true }).map((g) => row(to.layout, 'in', g, rec.supplier || 'supplier', g.po || rec.extRef || '', rec.docNo, rec.noteNo));
     blocks.push({ wh: to, direction: 'in', layout: to.layout, header: LAYOUTS[to.layout], rows });
+  } else if (rec.type === 'transfer' && (rec.issue || rec.ret)) {
+    // Raw materials: only the warehouse side goes in the stock report (Production keeps no stock report).
+    // "Shipping Docs" = Production's request number (GR nn.yyyy), as in the Raw Material report.
+    const wh = rec.issue ? from : to;
+    const dir = rec.issue ? 'out' : 'in';
+    const docs = rec.reqNo || (rec.issue ? 'for production' : 'return from production');
+    blocks.push({ wh, direction: dir, layout: wh.layout, header: LAYOUTS[wh.layout],
+      rows: movedGroups(rec).map((g) => row(wh.layout, dir, g, docs, rec.issue ? 'for production' : 'return from production', rec.reqNo, rec.issue ? rec.outNoteNo : rec.noteNo)) });
   } else if (rec.type === 'transfer') {
     const groups = movedGroups(rec);
     blocks.push({ wh: from, direction: 'out', layout: from.layout, header: LAYOUTS[from.layout],
@@ -403,6 +416,7 @@ export function validate(rec, { docNoTaken, count } = {}) {
     if (!count && !rec.count) req((rec.scans || []).length, 'Scan at least one carton.', 'Cần quét ít nhất một thùng.');
     return errors;
   }
+  if (rec.issue) req(clean(rec.reqNo), 'Request number (GR) is required.', 'Cần nhập số phiếu yêu cầu (GR).');
   if (rec.type === 'inbound') { if (!rec.opening) req(clean(rec.supplier), 'Supplier is required.', 'Cần nhập nhà cung cấp.'); req(rec.toWh, 'Receiving warehouse is required.', 'Cần chọn kho nhận.'); }
   else if (rec.type !== 'shipment') req(rec.fromWh !== rec.toWh, 'From and To must be different.', 'Nơi giao và nơi nhận phải khác nhau.');
   const lines = rec.lines || [];
@@ -582,6 +596,33 @@ export function excelDate(v) {
 // then, in date order, a transfer moves them to another warehouse (location unknown until put away),
 // a put-away places them on a shelf, and a shipment takes them out of stock.
 
+// What one scan does to a carton (shared by currentStock and cartonLedger). Returns 'gone' when the
+// carton leaves stock (shipped in full).
+export function moveCarton(c, r, s) {
+  const q = num(s.qty);
+  if (r.type === 'shipment') {
+    // Opened carton: only part taken, the rest stays in stock under the same QR (Ms Ly, 26 Nov 2026).
+    if (q > 0 && q < num(c.qty)) { c.qty = round(num(c.qty) - q, 3); c.opened = true; return; }
+    return 'gone';
+  }
+  if (r.type === 'putaway') { Object.assign(c, { wh: r.toWh, loc: normLoc(r.loc) }); return; }
+  if (r.type !== 'transfer') return;
+  if (r.issue) {
+    // Part of a unit to Production: the rest stays on its shelf, same QR. A whole unit moves to Production.
+    if (q > 0 && q < num(c.qty)) { c.qty = round(num(c.qty) - q, 3); c.opened = true; return; }
+    Object.assign(c, { wh: r.toWh, loc: '' }); return;
+  }
+  if (r.ret) {
+    // Leftovers back from Production. A unit that never left the shelf (only part was taken) gets the
+    // returned pieces added back; a unit that went to Production comes back with what is left in it.
+    if (c.wh === r.toWh) { c.qty = round(num(c.qty) + q, 3); return; }
+    Object.assign(c, { wh: r.toWh, loc: '' });
+    if (s.qty !== '' && s.qty != null) { if (q < num(c.qty)) c.opened = true; c.qty = round(q, 3); }
+    return;
+  }
+  Object.assign(c, { wh: r.toWh, loc: '' });
+}
+
 const recOrder = (a, b) => (a.date || '').localeCompare(b.date || '') || (a.createdAt || 0) - (b.createdAt || 0);
 
 export function currentStock(records) {
@@ -595,11 +636,8 @@ export function currentStock(records) {
     for (const s of r.scans || []) {
       const c = now.get(s.cid);
       if (!c) continue;
-      if (r.type === 'shipment') {
-        // Opened carton: only part taken, the rest stays in stock under the same QR (Ms Ly, 26 Nov 2026).
-        if (num(s.qty) > 0 && num(s.qty) < num(c.qty)) { c.qty = round(num(c.qty) - num(s.qty), 3); c.opened = true; } else now.delete(s.cid);
-      } else if (r.type === 'putaway') Object.assign(c, { wh: r.toWh, loc: normLoc(r.loc), date: r.date });
-      else if (r.type === 'transfer') Object.assign(c, { wh: r.toWh, loc: '', date: r.date });
+      if (moveCarton(c, r, s) === 'gone') now.delete(s.cid);
+      else if (r.type === 'putaway' || (r.type === 'transfer' && c.wh === r.toWh)) c.date = r.date;
     }
   }
   return [...now.values()];
@@ -733,12 +771,7 @@ export function cartonLedger(records, { whName = (c) => c } = {}) {
     for (const s of r.scans || []) {
       const c = all.get(s.cid);
       if (!c || c.shipped) continue;
-      if (r.type === 'shipment') {
-        if (num(s.qty) > 0 && num(s.qty) < num(c.qty)) c.qty = round(num(c.qty) - num(s.qty), 3);
-        else c.shipped = { date: r.shipDate || r.date, invoice: r.docNo, customer: r.customer || '', po: (r.scanPo || {})[c.code] || '' };
-      }
-      else if (r.type === 'putaway') Object.assign(c, { wh: r.toWh, loc: normLoc(r.loc) });
-      else if (r.type === 'transfer') Object.assign(c, { wh: r.toWh, loc: '' });
+      if (moveCarton(c, r, s) === 'gone') c.shipped = { date: r.shipDate || r.date, invoice: r.docNo, customer: r.customer || '', po: (r.scanPo || {})[c.code] || '' };
     }
   }
   return [...all.values()];

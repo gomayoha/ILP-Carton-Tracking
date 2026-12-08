@@ -61,7 +61,8 @@ export function CartonResult({ cid, compact }) {
       ${rec.type === 'shipment' && html`<div><dt>${tr('Customer', 'Khách hàng')}</dt><dd>${rec.customer}</dd></div>`}
       ${rec.type === 'inbound' && html`<div><dt>${tr('Supplier', 'Nhà cung cấp')}</dt><dd>${rec.supplier}</dd></div>`}
       ${c.pallet && html`<div><dt>Pallet</dt><dd>${c.pallet}</dd></div>`}
-      ${c.location && html`<div><dt>${tr('Location', 'Vị trí')}</dt><dd>${c.location}</dd></div>`}
+      ${now ? html`<div><dt>${tr('Location now', 'Vị trí hiện tại')}</dt><dd>${now.loc || html`<span class="muted">${tr('no shelf yet: put it away', 'chưa có kệ: hãy xếp kệ')}</span>`}</dd></div>`
+        : c.location && html`<div><dt>${tr('Location', 'Vị trí')}</dt><dd>${c.location}</dd></div>`}
       ${c.entity && html`<div><dt>${tr('Entity', 'Công ty')}</dt><dd>${c.entity}</dd></div>`}
       ${(rec.type === 'shipment' || rec.type === 'inbound') && (num(c.nw) > 0 || num(c.gw) > 0) ? html`<div><dt>N.W / G.W</dt><dd>${fmtDec(c.nw, 2)} / ${fmtDec(c.gw, 2)} kg</dd></div>` : ''}
       <div><dt>${tr('Carton ID', 'Mã thùng')}</dt><dd class="mono">${c.id}</dd></div>
@@ -72,7 +73,9 @@ export function CartonResult({ cid, compact }) {
         <li><span class="dot good"></span><div><b>${rec.type === 'shipment' ? tr('Packed for shipment', 'Đóng gói xuất hàng') : tr('Labelled', 'Dán nhãn')} — ${typeName(rec.type)}</b>
           <small>${fmtDate(rec.date)} · ${rec.docNo}${rec.type === 'inbound' ? ` · ${rec.supplier} → ${rec.toWh}` : rec.type !== 'shipment' ? ` · ${rec.fromWh} → ${rec.toWh}` : ` · ${rec.customer}`}</small></div></li>
         ${moves.map((m) => html`<li><span class=${'dot ' + (m.type === 'shipment' ? 'info' : 'good')}></span><div>
-          <b>${m.type === 'shipment' ? (() => { const sc = (m.scans || []).find((x) => x.cid === cid); return sc && num(sc.full) && num(sc.qty) < num(sc.full) ? tr(`${fmtNum(sc.qty)} pcs taken`, `Lấy ra ${fmtNum(sc.qty)}`) : tr('Shipped', 'Đã xuất hàng'); })() : m.type === 'putaway' ? (m.count ? tr(`Counted on shelf ${m.loc}`, `Kiểm kê trên kệ ${m.loc}`) : tr(`Put on shelf ${m.loc}`, `Xếp lên kệ ${m.loc}`)) : tr('Transferred', 'Đã chuyển kho')} — <a class="link" href=${'#/r/' + m.id}>${m.docNo}</a></b>
+          <b>${m.type === 'shipment' ? (() => { const sc = (m.scans || []).find((x) => x.cid === cid); return sc && num(sc.full) && num(sc.qty) < num(sc.full) ? tr(`${fmtNum(sc.qty)} pcs taken`, `Lấy ra ${fmtNum(sc.qty)}`) : tr('Shipped', 'Đã xuất hàng'); })() : m.type === 'putaway' ? (m.count ? tr(`Counted on shelf ${m.loc}`, `Kiểm kê trên kệ ${m.loc}`) : tr(`Put on shelf ${m.loc}`, `Xếp lên kệ ${m.loc}`)) : m.issue ? (() => { const sc = (m.scans || []).find((x) => x.cid === cid); return sc && num(sc.full) && num(sc.qty) < num(sc.full) ? tr(`${fmtNum(sc.qty)} to Production${m.reqNo ? ' (' + m.reqNo + ')' : ''}`, `${fmtNum(sc.qty)} cho sản xuất${m.reqNo ? ' (' + m.reqNo + ')' : ''}`) : tr(`To Production${m.reqNo ? ' (' + m.reqNo + ')' : ''}`, `Cho sản xuất${m.reqNo ? ' (' + m.reqNo + ')' : ''}`); })()
+            : m.ret ? (() => { const sc = (m.scans || []).find((x) => x.cid === cid); return tr(`Back from Production: ${fmtNum(sc ? sc.qty : 0)}`, `Trả về từ sản xuất: ${fmtNum(sc ? sc.qty : 0)}`); })()
+            : tr('Transferred', 'Đã chuyển kho')} — <a class="link" href=${'#/r/' + m.id}>${m.docNo}</a></b>
           <small>${fmtDate(m.date)} · ${m.type === 'shipment' ? m.customer : m.type === 'putaway' ? m.toWh : `${m.fromWh} → ${m.toWh}`}</small></div></li>`)}
       </ol>
     </div>`}

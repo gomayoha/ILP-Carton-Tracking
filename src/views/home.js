@@ -81,6 +81,7 @@ export function Home() {
       <a class="action" href="#/new/putaway"><${Icon} name="shelf" /><b>${tr('Put away', 'Xếp kệ')}</b><small>${tr('Scan shelf, then cartons · stock by location', 'Quét kệ, rồi quét thùng · tồn theo vị trí')}</small></a>
       <a class="action" href="#/new/transfer"><${Icon} name="swap" /><b>${tr('Warehouse transfer', 'Chuyển kho')}</b><small>${tr('Scan cartons from one warehouse to another', 'Quét thùng chuyển giữa các kho')}</small></a>
       <a class="action" href="#/new/shipment"><${Icon} name="truck" /><b>${tr('Shipment', 'Xuất hàng')}</b><small>${tr('Packing list + shipping labels', 'Packing list + nhãn xuất hàng')}</small></a>
+      <a class="action" href="#/new/issue"><${Icon} name="swap" /><b>${tr('Raw materials to Production', 'Xuất NVL cho sản xuất')}</b><small>${tr('Scan with the request no. (GR) · leftovers back', 'Quét theo số phiếu yêu cầu (GR) · nhận lại hàng thừa')}</small></a>
       <a class="action" href="#/new/count"><${Icon} name="scan" /><b>${tr('Stock count', 'Kiểm kê')}</b><small>${tr('Scan a shelf · missing, extra, wrong shelf', 'Quét kệ · thiếu, thừa, sai kệ')}</small></a>
     </section>
 

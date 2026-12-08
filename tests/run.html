@@ -15,7 +15,7 @@
 <p>Open this page from the local server (e.g. http://127.0.0.1:8765/tests/run.html). Every line should be green.</p>
 <div id="out"></div>
 <script type="module">
-  import { split, notation, packingRows, totals, movementBlocks, recordCartons, fmtWO, validate, handNotation, perCartonNotation, receiptState, hasReceipt, scanGroups, packingListLines, cartonPallet, excelDate, pickFromLines, pickProgress, currentStock, stockByLocation, rackOf, locLabel, cartonLedger, stockDataRows, STOCK_DATA_HEADER, textToLines, linesToTable, docNum, parseDims, docPO, pickSuggest, pickPlan, docSupplier, docNumber, qrInRows, STOCK_IN_HEADER, looseLines, closestCode, supplierStickerRows, supplierEmail, shelfCount, expandLocs, locParts, openingSort, openingChecks, recKind } from '../src/model.js';
+  import { split, notation, packingRows, totals, movementBlocks, recordCartons, fmtWO, validate, handNotation, perCartonNotation, receiptState, hasReceipt, scanGroups, packingListLines, cartonPallet, excelDate, pickFromLines, pickProgress, currentStock, stockByLocation, rackOf, locLabel, cartonLedger, stockDataRows, STOCK_DATA_HEADER, textToLines, linesToTable, docNum, parseDims, docPO, pickSuggest, pickPlan, docSupplier, docNumber, qrInRows, STOCK_IN_HEADER, looseLines, closestCode, supplierStickerRows, supplierEmail, shelfCount, expandLocs, locParts, openingSort, openingChecks, recKind, moveCarton } from '../src/model.js';
   import { incrementDocNo, norm } from '../src/util.js';
   import { parseScan, cartonPayload, locationPayload } from '../src/qr.js';
   import { DEFAULT_SETTINGS } from '../src/store.js';
@@ -196,6 +196,30 @@
   eq('supplier receipt still needs a supplier', validate({ type: 'inbound', docNo: 'S1', date: '2026-12-30', toWh: 'PACK', lines: [{ code: 'ILP1', qty: 10, ppc: 10 }] }).length, 1);
   eq('opening is not a stock-report movement', movementBlocks({ type: 'inbound', opening: true, toWh: 'PACK', date: '2026-12-30', lines: [{ ln: 1, code: 'ILP1', qty: 10, ppc: 10 }] }, { warehouses: [] }).length, 0);
   eq('record kinds', [recKind({ type: 'inbound', opening: true }), recKind({ type: 'putaway', count: true }), recKind({ type: 'shipment' })], ['opening', 'count', 'shipment']);
+  // Raw materials to Production and back (workflow 6, Ms Ly 7–8 Dec 2026)
+  {
+    const rin = { id: 'RAWIN001', type: 'inbound', toWh: 'PRINT', date: '2026-12-01', createdAt: 1, status: 'active', supplier: 'S', lines: [
+      { ln: 1, code: 'ROLL1', qty: 100, ppc: 100, unit: 'kg', location: 'A0101' },   // 1 roll of 100 kg
+      { ln: 2, code: 'SHEET', qty: 1000, ppc: 500, unit: 'piece', location: 'A0102' } ] }; // 2 packs of 500 sheets
+    const iss = { id: 'ISS00001', type: 'transfer', issue: true, reqNo: 'GR 05.2026', fromWh: 'PRINT', toWh: 'PRO', date: '2026-12-02', createdAt: 2, status: 'active',
+      scans: [{ cid: 'RAWIN001-1-1', code: 'ROLL1', qty: 100, full: 100, unit: 'kg' }, { cid: 'RAWIN001-2-1', code: 'SHEET', qty: 200, full: 500, unit: 'piece' }] };
+    const st1 = currentStock([rin, iss]); const g1 = (id) => st1.find((c) => c.cid === id);
+    eq('issue: whole roll goes to Production', [g1('RAWIN001-1-1').wh, g1('RAWIN001-1-1').qty], ['PRO', 100]);
+    eq('issue: part of a pack, the rest stays on its shelf (same QR)', [g1('RAWIN001-2-1').wh, g1('RAWIN001-2-1').loc, g1('RAWIN001-2-1').qty, g1('RAWIN001-2-1').opened], ['PRINT', 'A0102', 300, true]);
+    const ret = { id: 'RET00001', type: 'transfer', ret: true, fromWh: 'PRO', toWh: 'PRINT', date: '2026-12-03', createdAt: 3, status: 'active',
+      scans: [{ cid: 'RAWIN001-1-1', code: 'ROLL1', qty: 35, full: 100, unit: 'kg' }, { cid: 'RAWIN001-2-1', code: 'SHEET', qty: 50, full: 200, unit: 'piece' }] };
+    const st2 = currentStock([rin, iss, ret]); const g2 = (id) => st2.find((c) => c.cid === id);
+    eq('return: roll back with what is left, needs a shelf', [g2('RAWIN001-1-1').wh, g2('RAWIN001-1-1').loc, g2('RAWIN001-1-1').qty, g2('RAWIN001-1-1').opened], ['PRINT', '', 35, true]);
+    eq('return: loose sheets added back to the pack still on the shelf', [g2('RAWIN001-2-1').qty, g2('RAWIN001-2-1').loc], [350, 'A0102']);
+    eq('issue needs the GR number', validate({ ...iss, docNo: 'X1', reqNo: '' }).length, 1);
+    eq('issue with GR number is valid', validate({ ...iss, docNo: 'X1' }), []);
+    const mb = movementBlocks({ ...iss, docNo: 'X1' }, DEFAULT_SETTINGS);
+    eq('issue: one out block (raw material warehouse), Shipping Docs = GR, taken quantities', [mb.length, mb[0].direction, mb[0].rows.map((r) => [r[0], r[3], r[7]])], [1, 'out', [['ROLL1', -100, 'GR 05.2026'], ['SHEET', -200, 'GR 05.2026']]]);
+    const mr = movementBlocks({ ...ret, docNo: 'R1' }, DEFAULT_SETTINGS);
+    eq('return: one in block', [mr.length, mr[0].direction, mr[0].rows.map((r) => [r[0], r[3]])], [1, 'in', [['ROLL1', 35], ['SHEET', 50]]]);
+    eq('ledger follows the same rules', cartonLedger([rin, iss, ret]).filter((c) => c.code === 'ROLL1').map((c) => [c.wh, c.qty]), [['PRINT', 35]]);
+    eq('kinds issue / return', [recKind(iss), recKind(ret)], ['issue', 'return']);
+  }
   {
     const opRec = { id: 'OPEN0001', type: 'inbound', opening: true, toWh: 'PACK', date: '2026-12-30', status: 'active', lines: [{ ln: 1, code: 'ILP1', qty: 200, ppc: 100, location: 'A0303', stockInDate: '2026-04-01' }] };
     const st = currentStock([opRec]);

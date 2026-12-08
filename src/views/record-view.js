@@ -131,11 +131,11 @@ export function RecordView({ id }) {
     shipment: tr('Shipment · packing list', 'Xuất hàng · packing list'),
   }[rec.type];
   const isOpen = !!rec.opening;
-  const head2 = rec.count ? tr('Stock count', 'Kiểm kê') : isOpen ? tr('Opening stock (existing stock labelled)', 'Tồn đầu kỳ (dán nhãn hàng tồn)') : head;
+  const head2 = rec.count ? tr('Stock count', 'Kiểm kê') : rec.issue ? tr('Raw materials issued to Production', 'Xuất nguyên vật liệu cho sản xuất') : rec.ret ? tr('Raw materials returned from Production', 'Nguyên vật liệu trả về từ sản xuất') : isOpen ? tr('Opening stock (existing stock labelled)', 'Tồn đầu kỳ (dán nhãn hàng tồn)') : head;
 
   return html`
     <${PageHead} back="#/records" eyebrow=${head2} title=${html`<span class="mono-title">${rec.docNo}</span>`}
-      sub=${html`${fmtDate(rec.date)} · ${isShip ? html`${rec.customer}${rec.shipTo ? ' → ' + rec.shipTo : ''}` : isOpen ? wh(rec.toWh) : isIn ? html`${rec.supplier} → ${wh(rec.toWh)}` : isPut ? html`${wh(rec.toWh)} · ${tr('location', 'vị trí')} <b class="mono">${rec.loc}</b>` : html`${wh(rec.fromWh)} → ${wh(rec.toWh)}`}`}
+      sub=${html`${fmtDate(rec.date)} · ${isShip ? html`${rec.customer}${rec.shipTo ? ' → ' + rec.shipTo : ''}` : isOpen ? wh(rec.toWh) : isIn ? html`${rec.supplier} → ${wh(rec.toWh)}` : isPut ? html`${wh(rec.toWh)} · ${tr('location', 'vị trí')} <b class="mono">${rec.loc}</b>` : html`${wh(rec.fromWh)} → ${wh(rec.toWh)}${rec.reqNo ? html` · <b class="mono">${rec.reqNo}</b>` : ''}${rec.approvedBy ? ' · ' + tr('approved by', 'duyệt bởi') + ' ' + rec.approvedBy : ''}`}`}
       actions=${html`
         ${voided ? html`<${Chip} kind="bad" icon="ban">${tr('Voided', 'Đã hủy')}</${Chip}>` : html`<${Chip} kind="good" icon="check">${tr('Active', 'Hiệu lực')}</${Chip}>`}
         ${rc && !voided && (rc.status === 'received'
@@ -161,7 +161,7 @@ export function RecordView({ id }) {
       <${Btn} icon="download" onClick=${() => downloadStockRows([rec], s.settings, rec.docNo)} disabled=${voided}>${tr('Stock rows .xlsx', 'Dòng stock .xlsx')}</${Btn}>`}
       <span class="toolbar-gap"></span>
       ${!voided && html`<a class="btn secondary" href=${'#/r/' + rec.id + '/edit'}><${Icon} name="edit" /><span>${tr('Edit', 'Sửa')}</span></a>`}
-      <a class="btn secondary" href=${'#/new/' + (rec.count ? 'count' : isOpen ? 'opening' : rec.type) + '?copy=' + rec.id}><${Icon} name="copy" /><span>${tr('Copy as new', 'Sao chép thành mới')}</span></a>
+      <a class="btn secondary" href=${'#/new/' + (rec.count ? 'count' : isOpen ? 'opening' : rec.issue ? 'issue' : rec.ret ? 'return' : rec.type) + '?copy=' + rec.id}><${Icon} name="copy" /><span>${tr('Copy as new', 'Sao chép thành mới')}</span></a>
       ${voided
         ? html`<${Btn} icon="undo" onClick=${() => restoreRecord(rec.id)}>${tr('Restore', 'Khôi phục')}</${Btn}>`
         : html`<${Btn} kind="danger-ghost" icon="ban" onClick=${() => setConfirm('void')}>${tr('Void', 'Hủy phiếu')}</${Btn}>`}
@@ -180,6 +180,7 @@ export function RecordView({ id }) {
         <div><small>CBM</small><b>${fmtNum(t.cbm, 3)}</b><span>m³</span></div>` : html`
         <div><small>${tr('Lines', 'Số dòng')}</small><b>${t.lines + groups.length}</b><span>${tr('items', 'mã hàng')}</span></div>
         ${rec.type === 'handoff' ? html`<div><small>${tr('Received by', 'Người nhận')}</small><b class="text">${rec.receivedBy || '—'}</b><span>${[rec.deliveredBy ? tr('from ', 'từ ') + rec.deliveredBy : '', rec.noteNo].filter(Boolean).join(' · ')}</span></div>`
+          : rec.issue || rec.ret ? html`<div><small>${rec.issue ? tr('Request no. (GR)', 'Số phiếu yêu cầu (GR)') : tr('Return request no.', 'Số phiếu trả')}</small><b class="text">${rec.reqNo || '—'}</b><span>${[rec.requestedBy, rec.approvedBy && tr('approved: ', 'duyệt: ') + rec.approvedBy, rec.returnedBy].filter(Boolean).join(' · ')}</span></div>`
           : html`<div><small>PO / PXK / PNK</small><b class="text">${rec.extRef || '—'}</b><span>${[rec.outNoteNo, rec.noteNo].filter(Boolean).join(' · ')}</span></div>`}`}
     </div>
 
