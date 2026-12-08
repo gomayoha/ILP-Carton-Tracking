@@ -643,3 +643,9 @@ tr.same-loc td { border-top-color: transparent; }
 .count-panel .kpi-strip > div.warn b { color: var(--warn); }
 .count-panel h4 { margin: 14px 0 6px; font-size: 14px; }
 .good-text { color: var(--good); margin: 10px 0 0; }
+
+/* Scan screen: what is being scanned into stays pinned and large (review #48) */
+.scan-pin { position: sticky; top: 0; z-index: 3; display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; padding: 10px 14px; margin-bottom: 10px; border-radius: 10px; background: var(--sand, #efe8dc); font-size: 15px; }
+.scan-pin b { font-size: 22px; letter-spacing: .02em; }
+.scan-pin .scan-pin-n { margin-left: auto; }
+.scan-pin .bad-text { color: #b3261e; font-size: 18px; }

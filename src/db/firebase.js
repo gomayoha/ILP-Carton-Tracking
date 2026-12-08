@@ -27,7 +27,9 @@ export async function start(cfg, h) {
   fs = await import('../../vendor/firebase-firestore.js');
   const app = initializeApp(cfg);
   db = fs.initializeFirestore(app, {
-    localCache: fs.persistentLocalCache({ tabManager: fs.persistentMultipleTabManager() }),
+    // Unlimited: by default the cache drops old documents above 40 MB, and this app only downloads changes
+    // newer than what it has, so a dropped old receipt would silently vanish from stock (review #10).
+    localCache: fs.persistentLocalCache({ tabManager: fs.persistentMultipleTabManager(), cacheSizeBytes: fs.CACHE_SIZE_UNLIMITED }),
     ignoreUndefinedProperties: true,
   });
 
@@ -47,6 +49,17 @@ export async function start(cfg, h) {
   window.addEventListener('offline', () => h.onStatus({ online: false }));
   h.onStatus({ online: navigator.onLine });
   await listen();
+  watchQueue();
+}
+
+// Writes still waiting to reach the server, including those queued before the app was closed and reopened
+// (the `pending` counter only knows this session's). "Synced" is shown only when this is empty (review #9).
+let watching = false;
+function watchQueue() {
+  if (watching) return;
+  watching = true;
+  hooks.onStatus({ queued: true });
+  fs.waitForPendingWrites(db).then(() => { watching = false; hooks.onStatus({ queued: false }); }, () => { watching = false; });
 }
 
 function onErr(err) {
@@ -123,6 +136,7 @@ async function listen() {
 function track(promise) {
   pending += 1;
   hooks.onStatus({ pending });
+  if (db) watchQueue();
   return promise.then(
     (v) => { pending -= 1; hooks.onStatus({ pending, error: null }); return v; },
     (e) => { pending -= 1; hooks.onStatus({ pending }); onErr(e); throw e; },

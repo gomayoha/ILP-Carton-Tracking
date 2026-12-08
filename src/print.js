@@ -70,7 +70,7 @@ export function labelHTML(carton, rec, preset, opts = {}) {
       row('PO No.', carton.po),
     ].join('');
     fsc = fscRow(carton.fsc, ['FSC 100%', 'FSC mix credit', 'FSC recycled', 'Non FSC']);
-    foot = `<span>${esc(carton.id)}</span><span>MADE IN ${esc(rec.origin || 'VIETNAM')}</span>`;
+    foot = `<span>${esc(carton.id)}</span><span>${rec.origin ? 'MADE IN ' + esc(rec.origin) : ''}</span>`;
   } else {
     const wo = fmtWO(carton.wo).replace(/^WO/, '');
     rows = [

@@ -29,12 +29,16 @@ export async function pdfTable(file) {
   return { ...linesToTable(textToLines(items)), hasText: items.length > 0 };
 }
 
+export const MAX_SCAN_PAGES = 30;
+
 // Scanned PDF (pictures only): draw each page on a canvas so ocr.js can read it.
 export async function pdfPageCanvases(file, scale = 2.2) {
   const L = await pdfjs();
   const doc = await L.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
   const out = [];
-  for (let p = 1; p <= Math.min(doc.numPages, 10); p++) {
+  // Up to 30 pages are read; a longer scan says so instead of silently stopping (review #28).
+  out.total = doc.numPages;
+  for (let p = 1; p <= Math.min(doc.numPages, MAX_SCAN_PAGES); p++) {
     const page = await doc.getPage(p);
     const vp = page.getViewport({ scale });
     const c = document.createElement('canvas');

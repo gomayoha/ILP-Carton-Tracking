@@ -75,7 +75,7 @@ export function Home() {
     </div>`}
 
     <section class="actions-grid">
-      <a class="action big" href="#/scan"><${Icon} name="scan" /><b>${tr('Scan a carton', 'Quét thùng')}</b><small>${tr('Camera or scanner gun', 'Camera hoặc súng quét')}</small></a>
+      <a class="action big" href="#/scan"><${Icon} name="scan" /><b>${tr('Find a carton', 'Tìm thùng')}</b><small>${tr('Look up only: what is inside, where it is. Nothing is saved.', 'Chỉ tra cứu: bên trong có gì, đang ở đâu. Không lưu gì.')}</small></a>
       <a class="action" href="#/new/handoff"><${Icon} name="inbox" /><b>${tr('Production handoff', 'Giao nhận thành phẩm')}</b><small>${tr('PRO → WH slip + carton labels', 'Phiếu PRO → Kho + nhãn thùng')}</small></a>
       <a class="action" href="#/new/inbound"><${Icon} name="upload" /><b>${tr('Supplier receipt', 'Nhập hàng NCC')}</b><small>${tr('Supplier packing list → carton labels', 'Packing list NCC → nhãn thùng')}</small></a>
       <a class="action" href="#/new/putaway"><${Icon} name="shelf" /><b>${tr('Put away', 'Xếp kệ')}</b><small>${tr('Scan shelf, then cartons · stock by location', 'Quét kệ, rồi quét thùng · tồn theo vị trí')}</small></a>

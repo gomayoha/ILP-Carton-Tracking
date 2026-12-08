@@ -175,7 +175,10 @@ export async function parsePackingListFile(file, opts = {}) {
     if (t.hasText) return fromTable(t, opts, 'pdf');
     // Scanned PDF: pictures only, read them like photos.
     const { ocrTable } = await import('./ocr.js');
-    return fromTable(await ocrTable(await pdfPageCanvases(file), opts.onProgress), opts, 'photo');
+    const pages = await pdfPageCanvases(file);
+    const res = await fromTable(await ocrTable(pages, opts.onProgress), opts, 'photo');
+    if (pages.total > pages.length) res.warnings.unshift(tr(`Only the first ${pages.length} of ${pages.total} pages were read. Split the PDF and upload the rest separately.`, `Chỉ đọc ${pages.length} / ${pages.total} trang đầu. Hãy tách file PDF và tải phần còn lại riêng.`));
+    return res;
   }
   const X = await XLSX();
   const wb = X.read(await file.arrayBuffer(), { type: 'array', dense: true });

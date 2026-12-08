@@ -2,7 +2,7 @@
 // Strategy: serve from cache immediately, refresh the cache in the background.
 // Bump VERSION whenever files are published so every device picks up the new version.
 
-const VERSION = 'ilp-carton-v1.10.0';
+const VERSION = 'ilp-carton-v1.11.0';
 
 const CORE = [
   './', 'index.html', 'manifest.webmanifest',
@@ -23,7 +23,7 @@ self.addEventListener('install', (e) => {
 });
 
 self.addEventListener('activate', (e) => {
-  e.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== VERSION).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
+  e.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k.startsWith('ilp-carton-') && k !== VERSION).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
 });
 
 self.addEventListener('fetch', (e) => {

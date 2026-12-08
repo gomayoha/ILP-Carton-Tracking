@@ -43,12 +43,15 @@ function SyncPill({ s }) {
   if (y.error === 'permission') return html`<span class="sync bad"><${Icon} name="alert" /><span class="st">${tr('No access', 'Không có quyền')}</span></span>`;
   if (!y.online) return html`<span class="sync warn"><${Icon} name="wifiOff" /><span class="st">${tr('Offline', 'Mất mạng')}</span>${y.pending ? ` · ${y.pending}` : ''}</span>`;
   if (y.pending) return html`<span class="sync warn"><${Icon} name="refresh" cls="spin" /><span class="st">${tr('Syncing', 'Đang đồng bộ')}</span> ${y.pending}</span>`;
+  // Green only when the server has answered and nothing is waiting to be sent, even from before a restart (review #9).
+  if (y.queued) return html`<span class="sync warn" title=${tr('Some work is saved on this phone but not yet on the server.', 'Một số dữ liệu đã lưu trên máy nhưng chưa lên máy chủ.')}><${Icon} name="refresh" cls="spin" /><span class="st">${tr('Not sent yet', 'Chưa gửi')}</span></span>`;
+  if (!y.synced) return html`<span class="sync warn" title=${tr('Waiting for the server. Work is saved on this phone.', 'Đang chờ máy chủ. Dữ liệu đã lưu trên máy.')}><${Icon} name="refresh" cls="spin" /><span class="st">${tr('Connecting', 'Đang kết nối')}</span></span>`;
   return html`<span class="sync good"><${Icon} name="check" /><span class="st">${tr('Synced', 'Đã đồng bộ')}</span></span>`;
 }
 
 const NAV = [
   { key: '', icon: 'home', en: 'Home', vi: 'Trang chủ' },
-  { key: 'scan', icon: 'scan', en: 'Scan', vi: 'Quét mã' },
+  { key: 'scan', icon: 'scan', en: 'Find carton', vi: 'Tìm thùng' },
   { key: 'records', icon: 'list', en: 'Records', vi: 'Chứng từ' },
   { key: 'stock', icon: 'shelf', en: 'Stock', vi: 'Tồn kho' },
   { key: 'items', icon: 'box', en: 'Items', vi: 'Mã hàng' },

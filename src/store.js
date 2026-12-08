@@ -254,8 +254,14 @@ export function newRecord(type) {
   if (type === 'inbound') Object.assign(rec, { supplier: '', extRef: '', noteNo: '', receivedBy: '', origin: '' });
   if (type === 'shipment') Object.assign(rec, {
     customer: '', shipTo: '', contact: '', salesperson: '', noteNo: '',
-    shipDate: today(), shippingMark: state.settings.shippingMark || 'IDEA L PACK', origin: state.settings.origin || 'VIETNAM',
+    shipDate: today(), shippingMark: state.settings.shippingMark || 'IDEA L PACK', origin: '',
   });
+  // "MADE IN VIETNAM" is filled in only for shipments leaving a Vietnam warehouse; elsewhere the goods may
+  // come from anywhere, so the origin is typed (review #53).
+  if (type === 'shipment') {
+    const w = (state.settings.warehouses || []).find((x) => x.code === rec.fromWh) || GROUP_WAREHOUSES.find((x) => x.code === rec.fromWh);
+    if (!rec.fromWh || (w && w.country === 'Vietnam')) rec.origin = state.settings.origin || 'VIETNAM';
+  }
   return rec;
 }
 
@@ -452,10 +458,10 @@ export const resetDemo = async () => {
 // ── Receipt confirmation ────────────────────────────────────────────────────
 
 // The receiving warehouse confirms what it counted against a handoff / transfer.
-export function confirmReceipt(id, { by, ids, note }) {
+export function confirmReceipt(id, { by, ids, note, markedAll = false }) {
   const rec = getRecord(id);
   if (!rec) return null;
-  const receipt = { by: clean(by), at: Date.now(), ids: [...ids], note: clean(note) };
+  const receipt = { by: clean(by), at: Date.now(), ids: [...ids], note: clean(note), ...(markedAll ? { markedAll: true } : {}) };
   return saveRecord({ ...rec, receipt, receivedBy: rec.receivedBy || clean(by) }, 'received');
 }
 

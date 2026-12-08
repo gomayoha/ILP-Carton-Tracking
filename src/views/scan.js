@@ -30,7 +30,7 @@ export function ScanPage() {
   };
 
   return html`
-    <${PageHead} eyebrow=${tr('Scan', 'Quét mã')} title=${tr('Scan a carton', 'Quét thùng hàng')}
+    <${PageHead} eyebrow=${tr('Look up only', 'Chỉ tra cứu')} title=${tr('Find a carton', 'Tìm thùng hàng')}
       sub=${tr('Point the camera at the QR on the carton label. A USB scanner gun also works — click the box below first.', 'Đưa camera vào mã QR trên nhãn thùng. Có thể dùng súng quét USB — bấm vào ô bên dưới trước.')} />
     <div class="scan-layout">
       <${Scanner} onCode=${onCode} />

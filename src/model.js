@@ -43,6 +43,7 @@ export const UNITS = [
   { code: 'ream', en: 'ream', vi: 'ram' },
   { code: 'pair', en: 'pair', vi: 'đôi' },
   { code: 'kg', en: 'kg', vi: 'kg' },
+  { code: 'litre', en: 'litre', vi: 'lít' },
 ];
 
 export function unitLabel(code) {
@@ -429,7 +430,19 @@ export function validate(rec, { docNoTaken, count } = {}) {
   }
   if (rec.issue) req(clean(rec.reqNo), 'Request number (GR) is required.', 'Cần nhập số phiếu yêu cầu (GR).');
   if (rec.type === 'inbound') { if (!rec.opening) req(clean(rec.supplier), 'Supplier is required.', 'Cần nhập nhà cung cấp.'); req(rec.toWh, 'Receiving warehouse is required.', 'Cần chọn kho nhận.'); }
-  else if (rec.type !== 'shipment') req(rec.fromWh !== rec.toWh, 'From and To must be different.', 'Nơi giao và nơi nhận phải khác nhau.');
+  else if (rec.type === 'shipment') req(rec.fromWh || !(rec.scans || []).length, 'Choose the warehouse the goods leave from.', 'Cần chọn kho xuất hàng.');
+  else {
+    // Both ends are needed (review #38): a transfer to an empty warehouse would lose the cartons.
+    req(rec.fromWh && rec.toWh, 'Choose both warehouses (from and to).', 'Cần chọn cả kho đi và kho đến.');
+    req(rec.fromWh !== rec.toWh, 'From and To must be different.', 'Nơi giao và nơi nhận phải khác nhau.');
+  }
+  // A carton taken out with a quantity of 0 (field left empty) takes nothing; ask for the real amount (review #5).
+  if (rec.type === 'shipment' || rec.issue || rec.ret) {
+    for (const s of rec.scans || []) {
+      if (s.qty === undefined || s.qty === null) continue; // old scans: whole carton
+      if (!(num(s.qty) > 0)) errors.push(tr(`Carton ${s.cid}: enter the quantity (more than 0), or remove the scan.`, `Thùng ${s.cid}: nhập số lượng (lớn hơn 0), hoặc xóa thùng đã quét.`));
+    }
+  }
   const lines = rec.lines || [];
   req(lines.length || (rec.scans || []).length || (rec.type === 'shipment' && (rec.pick || []).length), 'Add at least one item.', 'Cần thêm ít nhất một mã hàng.');
   lines.forEach((l, i) => {
@@ -437,6 +450,8 @@ export function validate(rec, { docNoTaken, count } = {}) {
     req(clean(l.code), `Line ${n}: item code is required.`, `Dòng ${n}: cần nhập mã hàng.`);
     req(num(l.qty) > 0, `Line ${n}: quantity must be more than 0.`, `Dòng ${n}: số lượng phải lớn hơn 0.`);
     if (num(l.ppc) < 0) errors.push(tr(`Line ${n}: pcs per carton cannot be negative.`, `Dòng ${n}: số lượng/thùng không được âm.`));
+    // No pcs per carton = no stickers, yet the quantity would still count (review #15).
+    else if (num(l.qty) > 0 && !(num(l.ppc) > 0)) errors.push(tr(`Line ${n}: pcs per carton is required (or use "1 sticker for the whole line").`, `Dòng ${n}: cần nhập số lượng/thùng (hoặc chọn "1 nhãn cho cả dòng").`));
   });
   return errors;
 }
@@ -589,7 +604,7 @@ export function parseDims(v) {
   return { l: round(d[0] * k, 1), w: round(d[1] * k, 1), h: round(d[2] * k, 1) };
 }
 
-const UNIT_MAP = { lo: 'piece', chai: 'piece', thung: 'box', pcs: 'piece', pc: 'piece', pce: 'piece', piece: 'piece', cai: 'piece', box: 'box', hop: 'box', set: 'set', bo: 'set', roll: 'roll', cuon: 'roll', sheet: 'sheet', to: 'sheet', ream: 'ream', pair: 'pair', kg: 'kg' };
+const UNIT_MAP = { lo: 'piece', chai: 'piece', thung: 'box', pcs: 'piece', pc: 'piece', pce: 'piece', piece: 'piece', cai: 'piece', box: 'box', hop: 'box', set: 'set', bo: 'set', roll: 'roll', cuon: 'roll', sheet: 'sheet', to: 'sheet', ream: 'ream', pair: 'pair', kg: 'kg', l: 'litre', lit: 'litre', litre: 'litre', liter: 'litre', litres: 'litre', liters: 'litre', ltr: 'litre' };
 const unitCode = (v) => UNIT_MAP[norm(v).replace(/[^a-z]/g, '')] || 'piece';
 
 // Excel dates arrive as serial numbers (raw) or Date objects; text like 01/11/2026 is day-first.
@@ -611,14 +626,24 @@ export function excelDate(v) {
 // carton leaves stock (shipped in full).
 export function moveCarton(c, r, s) {
   const q = num(s.qty);
+  // A quantity that was typed but is 0 (or cleared) takes nothing; it never means "the whole carton"
+  // (review #5). Old scans saved without any quantity still mean the whole carton.
+  const typed = s.qty !== undefined && s.qty !== null && s.qty !== '';
   if (r.type === 'shipment') {
+    if (typed && !(q > 0)) return;
     // Opened carton: only part taken, the rest stays in stock under the same QR (Ms Ly, 26 Nov 2026).
     if (q > 0 && q < num(c.qty)) { c.qty = round(num(c.qty) - q, 3); c.opened = true; return; }
     return 'gone';
   }
-  if (r.type === 'putaway') { Object.assign(c, { wh: r.toWh, loc: normLoc(r.loc) }); return; }
+  if (r.type === 'putaway') {
+    // A stock count only reports a carton from another warehouse; moving it between warehouses needs a
+    // transfer (review #12). Within the warehouse, a carton found on the wrong shelf is put right.
+    if (r.count && c.wh !== r.toWh) return;
+    Object.assign(c, { wh: r.toWh, loc: normLoc(r.loc) }); return;
+  }
   if (r.type !== 'transfer') return;
   if (r.issue) {
+    if (typed && !(q > 0)) return;
     // Part of a unit to Production: the rest stays on its shelf, same QR. A whole unit given to Production
     // is used up (out of stock) unless it comes back later as a leftover.
     if (q > 0 && q < num(c.qty)) { c.qty = round(num(c.qty) - q, 3); c.opened = true; return; }
@@ -655,6 +680,54 @@ export function currentStock(records, { withUsed = false } = {}) {
     }
   }
   return withUsed ? [...now.values()] : [...now.values()].filter((c) => !c.used);
+}
+
+// What scanning one carton does on the record being filled in (review #6, #13, #46). A scan the app refuses
+// is NOT added: the red sound always means "not taken". `c` = the carton as its label says, `now` = the
+// carton in current stock (stock of every other record; for returns incl. units used up at Production),
+// `gone` = it left stock (shipped / used). Returns { add, qty, why }; `why` explains a refusal or a note.
+export function scanDecision(cur, c, now, { gone = false, room } = {}) {
+  if ((cur.scans || []).some((x) => x.cid === c.id)) return { add: false, why: 'dup' };
+  if (cur.type === 'putaway' && !normLoc(cur.loc)) return { add: false, why: 'noShelf' };
+  if (cur.count) return { add: true, qty: now ? num(now.qty) : num(c.qty) }; // a count records what is there
+  if (cur.ret) {
+    if (!now) return { add: false, why: 'notInStock' };
+    if (!(room > 0)) return { add: false, why: 'notIssued' };
+    return { add: true, qty: now.used ? num(now.qty) : 0, room };
+  }
+  if (!now) return { add: false, why: gone ? 'gone' : 'notInStock' };
+  if (cur.type === 'putaway') { if (now.wh !== cur.toWh) return { add: false, why: 'otherWh', wh: now.wh }; }
+  else if (cur.fromWh && now.wh !== cur.fromWh) return { add: false, why: 'otherWh', wh: now.wh };
+  const inside = num(now.qty);
+  if ((cur.pick || []).length) {
+    const want = cur.pick.find((x) => x.code === c.code);
+    if (!want) return { add: false, why: 'notOnList' };
+    const got = (cur.scans || []).filter((x) => x.code === c.code).reduce((a, x) => a + num(x.qty), 0);
+    const left = round(num(want.qty) - got, 3);
+    if (left <= 0) return { add: false, why: 'enough' };
+    if (inside > left) return { add: true, qty: left, why: 'partOnly', inside };
+  }
+  return { add: true, qty: inside };
+}
+
+// Leftovers back from Production (review #19). A unit used up at Production comes back with at most what
+// it had. A unit still on its shelf can only get back the loose pieces given out from it under a GR and
+// not returned yet; nothing else (e.g. pieces shipped to a customer) can come back this way.
+export function returnRoom(records, cid, toWh, fromWh = 'PRO') {
+  const now = currentStock(records, { withUsed: true }).find((c) => c.cid === cid);
+  if (!now) return { room: 0, onShelf: false, now: null };
+  if (now.used || now.wh === fromWh) return { room: num(now.qty), onShelf: false, now }; // at Production
+  if (now.wh !== toWh) return { room: 0, onShelf: false, now }; // in some other warehouse: not a leftover
+  let out = 0;
+  for (const r of records) {
+    if (r.status === 'void' || r.deleted || r.type !== 'transfer') continue;
+    for (const s of r.scans || []) {
+      if (s.cid !== cid) continue;
+      if (r.issue && num(s.full) > 0 && num(s.qty) < num(s.full)) out += num(s.qty);
+      if (r.ret && s.onShelf) out -= num(s.qty);
+    }
+  }
+  return { room: Math.max(0, round(out, 3)), onShelf: true, now };
 }
 
 // Natural order for locations: A.1.2 < A.1.10 < A.2.1 < B.1.1; cartons without a location last.
@@ -897,21 +970,22 @@ export function docPO(text) {
 // For an item on the pick list: what is in stock in the warehouse, and which locations to pick from,
 // oldest stock first, until the asked quantity is covered.
 export function pickSuggest(stock, wh, code, need) {
-  const mine = stock.filter((c) => c.code === code && (!wh || c.wh === wh));
+  // Same rule as the printed pick list (review #23): oldest carton first, then shelf, so a shelf that
+  // mixes old and new stock is not taken as a whole before an older carton elsewhere.
+  const mine = stock.filter((c) => c.code === code && (!wh || c.wh === wh))
+    .sort((a, b) => String(a.inDate || a.date || '').localeCompare(String(b.inDate || b.date || '')) || locCompare(a.loc, b.loc) || num(b.qty) - num(a.qty));
   const onHand = round(mine.reduce((a, c) => a + num(c.qty), 0), 3);
-  const byLoc = new Map();
-  for (const c of mine) {
-    const k = c.loc || '';
-    const g = byLoc.get(k) || { loc: k, inDate: c.inDate || c.date || '', cartons: 0, qty: 0 };
-    if ((c.inDate || c.date || '') < g.inDate) g.inDate = c.inDate || c.date || '';
-    g.cartons += 1; g.qty = round(g.qty + num(c.qty), 3);
-    byLoc.set(k, g);
-  }
-  const ordered = [...byLoc.values()].sort((a, b) => a.inDate.localeCompare(b.inDate) || locCompare(a.loc, b.loc));
-  const take = [];
+  const from = [];
   let left = num(need);
-  for (const g of ordered) { if (left <= 0) break; take.push(g); left = round(left - g.qty, 3); }
-  return { onHand, enough: onHand >= num(need), from: take };
+  for (const c of mine) {
+    if (left <= 0) break;
+    const k = c.loc || '';
+    let g = from.find((x) => x.loc === k);
+    if (!g) { g = { loc: k, inDate: c.inDate || c.date || '', cartons: 0, qty: 0 }; from.push(g); }
+    g.cartons += 1; g.qty = round(g.qty + num(c.qty), 3);
+    left = round(left - num(c.qty), 3);
+  }
+  return { onHand, enough: onHand >= num(need), from };
 }
 
 // Pick plan for the floor (printed / Excel pick list): what is still to pick for each item on the

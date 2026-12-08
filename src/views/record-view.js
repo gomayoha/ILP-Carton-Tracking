@@ -19,13 +19,17 @@ function LabelPreview({ rec, carton, device }) {
 // The receiving warehouse counts the cartons against the slip. Scan each label, or tick "all received".
 function ReceiptModal({ rec, onClose }) {
   const expected = expectedCartonIds(rec);
-  const [ids, setIds] = useState(() => new Set(rec.receipt?.ids || []));
+  // Scans are kept on the phone while counting, so closing the app does not lose them (review #33).
+  const keep = `ilp.receipt.${rec.id}`;
+  const [ids, setIds] = useState(() => { let saved = []; try { saved = JSON.parse(localStorage.getItem(keep) || '[]'); } catch {} return new Set([...(rec.receipt?.ids || []), ...saved]); });
   const idsRef = useRef(ids);
+  const [bulk, setBulk] = useState(!!rec.receipt?.markedAll);
   const [by, setBy] = useState(rec.receipt?.by || rec.receivedBy || '');
   const [note, setNote] = useState(rec.receipt?.note || '');
   const [log, setLog] = useState([]);
   const add = (msg, kind) => setLog((l) => [{ msg, kind }, ...l].slice(0, 20));
-  const mark = (cid) => { const n = new Set(idsRef.current); n.add(cid); idsRef.current = n; setIds(n); };
+  const store_ = (n) => { try { localStorage.setItem(keep, JSON.stringify([...n])); } catch {} };
+  const mark = (cid) => { const n = new Set(idsRef.current); n.add(cid); idsRef.current = n; setIds(n); store_(n); };
 
   const onCode = (text) => {
     const p = parseScan(text);
@@ -37,7 +41,10 @@ function ReceiptModal({ rec, onClose }) {
   const missing = expected.length - ids.size;
   const confirm = () => {
     if (!clean_(by)) { toast(tr('Enter who received the goods.', 'Nhập tên người nhận hàng.'), 'bad'); return; }
-    confirmReceipt(rec.id, { by, ids: [...ids], note });
+    // "Mark all received" without scanning is allowed, but it is recorded as such and needs a reason (review #50).
+    if (bulk && !clean_(note)) { toast(tr('Write in the note why the cartons were not scanned.', 'Ghi chú lý do không quét thùng.'), 'bad'); return; }
+    confirmReceipt(rec.id, { by, ids: [...ids], note, markedAll: bulk });
+    try { localStorage.removeItem(keep); } catch {}
     toast(missing ? tr(`Receipt confirmed — ${missing} carton(s) not counted.`, `Đã xác nhận — còn ${missing} thùng chưa đếm.`) : tr('Receipt confirmed.', 'Đã xác nhận nhận hàng.'), missing ? 'warn' : 'ok');
     onClose();
   };
@@ -50,7 +57,9 @@ function ReceiptModal({ rec, onClose }) {
       <${Scanner} onCode=${onCode} compact />
       <ul class="scan-log">${log.length ? log.map((l) => html`<li class=${l.kind}><${Icon} name=${l.kind === 'good' ? 'check' : 'alert'} />${l.msg}</li>`) : html`<li class="muted">${tr('Scan each carton you receive. Cartons not scanned are reported as missing.', 'Quét từng thùng nhận được. Thùng chưa quét sẽ được ghi là thiếu.')}</li>`}</ul>
     </div>
-    <${Btn} small onClick=${() => { const n = new Set(expected); idsRef.current = n; setIds(n); }}>${tr('Mark all received', 'Đánh dấu nhận đủ')}</${Btn}>
+    ${bulk
+      ? html`<p class="bad-text small"><b>${tr('All marked as received WITHOUT scanning.', 'Đã đánh dấu nhận đủ KHÔNG quét.')}</b> ${tr('This is recorded on the receipt. Write the reason in the note.', 'Điều này được ghi lại. Hãy ghi lý do vào ghi chú.')}</p>`
+      : html`<${Btn} small onClick=${() => { const n = new Set(expected); idsRef.current = n; setIds(n); store_(n); setBulk(true); }}>${tr('Mark all received without scanning (needs a reason)', 'Đánh dấu nhận đủ không quét (cần lý do)')}</${Btn}>`}
   </${Modal}>`;
 }
 const clean_ = (v) => String(v ?? '').trim();
@@ -152,7 +161,7 @@ export function RecordView({ id }) {
           : isOpen ? '' : html`<${Chip} kind="info" icon="inbox">${tr('Awaiting warehouse receipt', 'Chờ kho xác nhận')}</${Chip}>`)}
         ${dupe && html`<${Chip} kind="warn" icon="alert">${tr('Duplicate number', 'Trùng số')}</${Chip}>`}`} />
 
-    ${rc && rc.status === 'received' && html`<div class=${'banner ' + (rc.missing ? 'warn' : 'info')}><${Icon} name="check" /><div>${tr('Received by', 'Người nhận')} <b>${rc.by}</b> · ${fmtDateTime(rc.at)} — ${rc.counted} / ${rc.expected} ${tr('cartons counted', 'thùng đã đếm')}${rc.missing ? '. ' + tr('Missing cartons need a follow-up with production.', 'Thùng thiếu cần làm rõ với bộ phận sản xuất.') : ''}${rec.receipt?.note ? ' · ' + rec.receipt.note : ''} <button class="link small" onClick=${() => { clearReceipt(rec.id); }}>${tr('Undo receipt', 'Hủy xác nhận')}</button></div></div>`}
+    ${rc && rc.status === 'received' && html`<div class=${'banner ' + (rc.missing ? 'warn' : 'info')}><${Icon} name="check" /><div>${tr('Received by', 'Người nhận')} <b>${rc.by}</b> · ${fmtDateTime(rc.at)} — ${rc.counted} / ${rc.expected} ${tr('cartons counted', 'thùng đã đếm')}${rc.missing ? '. ' + tr('Missing cartons need a follow-up with production.', 'Thùng thiếu cần làm rõ với bộ phận sản xuất.') : ''}${rec.receipt?.markedAll ? html` · <b>${tr('marked without scanning', 'đánh dấu không quét')}</b>` : ''}${rec.receipt?.note ? ' · ' + rec.receipt.note : ''} <button class="link small" onClick=${() => { clearReceipt(rec.id); }}>${tr('Undo receipt', 'Hủy xác nhận')}</button></div></div>`}
     ${rec.count && rec.countResult && html`<${CountResult} res=${rec.countResult} />`}
     ${voided && html`<div class="banner bad"><${Icon} name="ban" /><div><b>${tr('Voided', 'Đã hủy')}</b> ${rec.voidedAt ? fmtDateTime(rec.voidedAt) : ''} — ${rec.voidReason}. ${tr('Its labels will show as voided when scanned.', 'Nhãn của chứng từ này sẽ báo đã hủy khi quét.')}</div></div>`}
 
