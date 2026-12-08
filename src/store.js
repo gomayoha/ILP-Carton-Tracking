@@ -214,8 +214,10 @@ function learnFromRecord(rec) {
       take('nw', line.nw); take('gw', line.gw); take('l', line.l); take('w', line.w); take('h', line.h);
     }
     if (rec.type === 'shipment') takeText('cust', rec.customer);
-    if (!it.desc) takeText('desc', line.desc);
-    if (!it.ref) takeText('ref', line.ref);
+    // Description and reference are master data: only a supervisor's records fill them in (round 7, N27; the rules
+    // let operators change carton size, weights, dimensions and customer only).
+    if (!it.desc && canSupervise()) takeText('desc', line.desc);
+    if (!it.ref && canSupervise()) takeText('ref', line.ref);
     if (Object.keys(patch).length) saveItem({ ...(overrides.get(code) || { code }), ...patch });
   }
 }
@@ -316,13 +318,48 @@ export function saveChecks(cand, { count = false, extra = null } = {}) {
   // Cartons a later record already used keep their quantity, item and unit (ChatGPT round 6, N22).
   const prev = state.records.get(cand.id);
   if (prev) errs.push(...lockedChanges(prev, cand, all));
+  errs.push(...disputedTakes(prev, cand));
   if (errs.length) return errs;
   const next = [...all.filter((r) => r.id !== cand.id), cand];
   for (const p of historyProblems(next, cand.id, all)) errs.push(p.self ? p.errors.join(' ') : tr(`${p.rec.docNo} would no longer add up: ${p.errors.join(' ')}`, `${p.rec.docNo} sẽ không còn khớp: ${p.errors.join(' ')}`));
   return errs;
 }
+// A carton with an unresolved stock problem (red banner) does not go out, also when it was scanned before the
+// problem arrived, or the record comes back from a draft (ChatGPT round 7, N17): checked on the exact record at
+// every save attempt. What this record already took before (same carton, same or less) stays, so the office can
+// still correct and void records to resolve the problem.
+function disputedTakes(prev, cand) {
+  if (cand.count || cand.ret || cand.status === 'void' || !(cand.type === 'shipment' || cand.type === 'transfer')) return [];
+  const had = new Map((prev && prev.status !== 'void' ? prev.scans || [] : []).map((x) => [x.cid, num(x.qty ?? x.full)]));
+  const errs = [];
+  for (const x of cand.scans || []) {
+    if (had.has(x.cid) && num(x.qty ?? x.full) <= had.get(x.cid) + 1e-9) continue;
+    const d = disputed(x.cid, cand.id);
+    if (d) errs.push(tr(`Carton ${x.cid} has an unresolved stock problem on ${d.rec.docNo || d.rec.id}. It cannot go out until the office resolves that record. Remove the carton from this record.`, `Thùng ${x.cid} đang có lỗi tồn kho chưa xử lý ở ${d.rec.docNo || d.rec.id}. Không được xuất cho đến khi văn phòng xử lý phiếu đó. Hãy bỏ thùng khỏi phiếu này.`));
+  }
+  return errs;
+}
+
+// Does the record the server holds contain what this phone asked to save? `base` = the record as the form
+// opened it (edits: only the fields the user changed are compared). Used when an operation turns out to have
+// gone through earlier (ChatGPT round 7, N24): never report success for content that was not stored.
+export function savedMatches(stored, rec, base = null) {
+  if (!stored || !rec) return false;
+  const skip = new Set([...NOT_EDITED, ...SERVER_FIELDS, 'createdAt']);
+  const keys = base ? [...new Set([...Object.keys(rec), ...Object.keys(base)])].filter((k) => !skip.has(k) && !same(rec[k], base[k]))
+    : Object.keys(rec).filter((k) => !skip.has(k));
+  return keys.every((k) => same(stored[k], k === 'docNo' ? clean(rec[k]) : rec[k]));
+}
+// "20 saved, 80 on this phone NOT saved" for the message and the restored-draft banner.
+export function unsavedText(stored, rec, base = null) {
+  if (!stored || !rec) return '';
+  const want = base ? { ...stored, ...Object.fromEntries(Object.keys(rec).filter((k) => !NOT_EDITED.includes(k) && !same(rec[k], base[k])).map((k) => [k, rec[k]])) } : { ...stored, ...rec };
+  const a = amountChanges(stored, want);
+  return a.slice(0, 8).map((x) => tr(`${x.what === 'pick' ? 'pick list' : 'carton'} ${x.key}: ${x.before} saved, ${x.after} on this phone NOT saved`, `${x.what === 'pick' ? 'danh sách lấy' : 'thùng'} ${x.key}: đã lưu ${x.before}, ${x.after} trên máy CHƯA lưu`)).join('; ');
+}
+
 // Tests only: a fake database that records what would be sent.
-export function __testBackend(b) { backend = b; seen.clear(); upto.clear(); }
+export function __testBackend(b) { backend = b; seen.clear(); upto.clear(); legacyOk = false; inflight.clear(); }
 export function __testReceive(list) { hooks.onRecords(list); } // tests only: records arriving from the server
 
 // Saving needs a connection (Yohan, 8 Dec 2026): Wi-Fi or mobile data, and the server must have answered.
@@ -407,6 +444,36 @@ export async function opResult(key) {
   try { return await backend.opResult(key); } catch { return null; }
 }
 
+// Records saved before posting existed (v1.10.0 / v1.11.0 live data) carry no posting numbers, so a gap among them
+// cannot be seen from the counters (round 7, N20). An admin checks them against Excel once and SEALS the list
+// (meta/legacy: their IDs). Before posting, a phone must hold every sealed record (missing ones are fetched from
+// the server); without a seal, or when one cannot be fetched, nothing is posted. New unnumbered records cannot be
+// created any more (rules), so the sealed list never grows.
+let legacyOk = false;
+export const legacyState = () => legacyOk;
+async function ensureLegacy() {
+  if (legacyOk || typeof backend.readLegacy !== 'function') return;
+  let L;
+  try { L = await backend.readLegacy(); } catch (e) { console.error(e); throw new SaveRefused([tr('Could not check the old records with the server. NOTHING was saved; try again in a minute.', 'Không kiểm tra được các chứng từ cũ với máy chủ. CHƯA lưu gì; thử lại sau một phút.')]); }
+  if (!L) throw new SaveRefused([tr('The records saved before this version have not been checked and sealed yet, so the server cannot be sure every phone has them. NOTHING was saved. An admin must do it once: Settings → Old records.', 'Các chứng từ lưu trước phiên bản này chưa được kiểm tra và khóa, nên máy chủ không chắc mọi máy đều có. CHƯA lưu gì. Quản trị viên cần làm một lần: Cài đặt → Chứng từ cũ.')]);
+  const have = (id) => state.records.has(id) || deletedIds.has(id);
+  const miss = (L.ids || []).filter((id) => !have(id));
+  if (miss.length && typeof backend.fetchIds === 'function') {
+    try { const list = await backend.fetchIds(miss); if (list && list.length) hooks.onRecords(list); } catch (e) { console.error(e); }
+  }
+  const still = (L.ids || []).filter((id) => !have(id));
+  if (still.length) throw new SaveRefused([tr(`This phone is missing ${still.length} old record(s) (saved before this version), so the stock it checks against may be wrong. NOTHING was saved. Check the connection and try again.`, `Máy này thiếu ${still.length} chứng từ cũ (lưu trước phiên bản này), nên tồn kho dùng để kiểm tra có thể sai. CHƯA lưu gì. Kiểm tra kết nối và thử lại.`)]);
+  legacyOk = true;
+}
+// Settings → Old records (admin): the records on the server without posting numbers, and sealing them.
+export async function listOldRecords() { return backend.listUnnumbered ? backend.listUnnumbered() : []; }
+export async function sealOldRecords(ids) {
+  if (!backend.sealLegacy) return;
+  await backend.sealLegacy({ ids: [...ids].sort(), count: ids.length, at: Date.now(), by: (state.user && state.user.email) || '' });
+  legacyOk = false;
+}
+export async function readOldSeal() { return backend.readLegacy ? backend.readLegacy().catch(() => null) : null; }
+
 // Bring this phone up to the server's counter for these warehouses: fetch every missing posting by number.
 async function catchUp(heads) {
   for (const [w, head] of Object.entries(heads || {})) {
@@ -427,9 +494,15 @@ async function postWrite(plan, done, opts = {}) {
   state.posting = (state.posting || 0) + 1; emit();
   let denied = 0;
   // The operation went through earlier (answer lost, page closed, …): use the server's result, never save again.
+  // The content is compared on EVERY path (round 7, N24): by the content hash when this try built one, and field by
+  // field against the record the server holds (opts.matches) when it could not (e.g. "already saved").
   const finishAlready = async (r, sig) => {
-    if (sig && r.sig && r.sig !== sig) throw new SaveRefused([tr(`Your earlier save of this went through (${new Date(r.at || Date.now()).toLocaleString()}), but the changes you made after it are NOT saved. Open the record from Records and make them again.`, `Lần lưu trước đã thành công (${new Date(r.at || Date.now()).toLocaleString()}), nhưng các thay đổi sau đó CHƯA được lưu. Mở chứng từ từ Danh sách và làm lại.`)]);
-    if (r.rec) hooks.onRecords([{ id: r.id, data: r.rec }]);
+    const differs = sig ? !!(r.sig && r.sig !== sig) : !!(opts.matches && !opts.matches(r.rec || state.records.get(r.id)));
+    if (r.rec) hooks.onRecords([{ id: r.id, data: r.rec }]); // it IS saved: this phone shows what the server has
+    if (differs) {
+      const what = opts.unsaved ? opts.unsaved(r.rec || state.records.get(r.id)) : '';
+      throw new SaveRefused([tr(`An earlier save of this went through (${new Date(r.at || Date.now()).toLocaleString()}), but NOT what is on this screen now${what ? ` (${what})` : ''}. Nothing was saved twice. Your changes are kept here: open the saved record from Records and make them there.`, `Lần lưu trước đã thành công (${new Date(r.at || Date.now()).toLocaleString()}), nhưng nội dung đang trên màn hình CHƯA được lưu${what ? ` (${what})` : ''}. Không lưu trùng. Thay đổi vẫn giữ ở đây: mở chứng từ đã lưu từ Danh sách và sửa ở đó.`)]);
+    }
     const stored = state.records.get(r.id) || r.rec || null;
     if (stored) { try { done(stored); } catch (e) { console.error(e); } }
     emit();
@@ -438,11 +511,12 @@ async function postWrite(plan, done, opts = {}) {
   try {
     for (let i = 0; i < postingTries.max; i++) {
       needConnection();
+      await ensureLegacy();
       let p;
       try { p = plan(); } catch (e) {
         // The plan may fail BECAUSE the operation already went through (e.g. "already saved" for our own record).
         const r = e instanceof SaveRefused ? await opResult(key) : null;
-        if (r) return await finishAlready(r, null);
+        if (r) return await finishAlready(r, opts.sig || null);
         throw e;
       }
       const sig = sigOf(p.data);
@@ -494,7 +568,13 @@ export function saveRecord(rec, action = 'edited', opts = {}) {
   return postWrite(() => {
     const b = buildSave(rec, action, opts);
     return { out: b.out, whs: whsOf(b.prev, b.out), create: b.create, data: b.create ? b.out : { ...b.changed, updatedAtClient: b.out.updatedAtClient }, push: b.create ? null : b.h };
-  }, (stored) => { state.records.set(stored.id, stored); if (action !== 'voided' && action !== 'printed') learnFromRecord(stored); }, { key: opts.key || rec._op, resume: !!opts.resume });
+  }, (stored) => { state.records.set(stored.id, stored); if (action !== 'voided' && action !== 'printed') learnFromRecord(stored); }, {
+    key: opts.key || rec._op, resume: !!opts.resume,
+    // What the user asked to save, for an operation that went through earlier (round 7, N24).
+    matches: (stored) => savedMatches(stored, rec, action === 'created' ? null : opts.base || null),
+    unsaved: (stored) => unsavedText(stored, rec, action === 'created' ? null : opts.base || null),
+    sig: action === 'created' ? sigOf((() => { const o = { ...rec, docNo: clean(rec.docNo) }; for (const k of SERVER_FIELDS) delete o[k]; return o; })()) : null,
+  });
 }
 
 // The record that would be stored (no side effects): run again on the latest data before every posting try.
@@ -523,8 +603,12 @@ function buildSave(rec, action, { base, check } = {}) {
   const amounts = amountChanges(prev, { ...prev, ...changed });
   // Raising a saved pick list is a supervisor's correction (round 6, N16 recommended default; to confirm with
   // Yohan / Ms Ly). Lowering it, scanning and note edits stay open to everyone.
-  const raised = amounts.filter((a) => a.what === 'pick' && a.after > a.before);
-  if (raised.length && prev.type === 'shipment' && !canSupervise()) throw new SaveRefused([tr(`Only a supervisor can raise a saved pick list (${raised.map((a) => `${a.key}: ${a.before} → ${a.after}`).join(', ')}). Ask a supervisor to make this change.`, `Chỉ giám sát mới được tăng danh sách lấy hàng đã lưu (${raised.map((a) => `${a.key}: ${a.before} → ${a.after}`).join(', ')}). Nhờ giám sát sửa.`)]);
+  // Round 7, N16: removing or replacing the list is a change too (removing it allowed 80 against an approved
+  // 20), so ANY change to a saved, non-empty pick list needs a supervisor. The rules refuse the same.
+  if (prev.type === 'shipment' && (prev.pick || []).length && 'pick' in changed && !same(prev.pick, changed.pick) && !canSupervise()) {
+    const what = (changed.pick || []).length ? amounts.filter((a) => a.what === 'pick').map((a) => `${a.key}: ${a.before} → ${a.after}`).join(', ') : tr('list removed', 'bỏ danh sách');
+    throw new SaveRefused([tr(`Only a supervisor can change or remove a saved pick list (${what}). The pick list stays as it was (${prev.pick.map((x) => `${x.code} ${x.qty}`).join(', ')}). Ask a supervisor to make this change.`, `Chỉ giám sát mới được sửa hoặc bỏ danh sách lấy hàng đã lưu (${what}). Danh sách vẫn giữ nguyên (${prev.pick.map((x) => `${x.code} ${x.qty}`).join(', ')}). Nhờ giám sát sửa.`)]);
+  }
   // The history names what was changed (review N12: an audit trail when, e.g., a scan moves to another carton).
   const h = historyEntry(action, { ...(Object.keys(changed).length ? { fields: Object.keys(changed).sort() } : {}), ...(amounts.length ? { amounts: amounts.slice(0, 30).map((a) => `${a.what} ${a.key}: ${a.before} → ${a.after}`) } : {}) });
   const out = { ...prev, ...changed, rev: (prev.rev || 0) + 1, updatedAtClient: now, history: [...(prev.history || []), h].slice(-50) };
@@ -642,18 +726,29 @@ export function restoreRecord(id) {
 // opts.wait (receipt, undo receipt; cloud): nothing is shown as done until the SERVER confirms it; the caller
 // keeps its draft until then (ChatGPT round 6, N25). Returns a Promise of the record in that case.
 export const RECEIPT_WAIT = { ms: 20000 }; // tests shorten it
+// Receipt / undo intents still waiting for the server, by record + intent key (round 7, N25): pressing Confirm
+// again while the first answer is outstanding waits for that same request instead of sending a second one.
+const inflight = new Map();
 function patch(id, fields, opts = {}, action) {
   const rec = getRecord(id);
   if (!rec) return null;
-  const h = opts.noHistory ? null : historyEntry(action);
+  const k = opts.key ? id + '|' + opts.key : '';
+  // Already on the server (this phone received it), e.g. retried after the answer was late: nothing to send.
+  if (opts.wait && state.mode === 'cloud' && opts.done && opts.done(rec)) return Promise.resolve(rec);
+  const h = opts.noHistory ? null : (k && inflight.get(k)?.h) || historyEntry(action, opts.key ? { key: opts.key } : {});
   const out = { ...rec, ...fields, rev: (rec.rev || 0) + 1, updatedAtClient: Date.now(), history: h ? [...(rec.history || []), h].slice(-50) : rec.history || [] };
   if (opts.inc) { out.printed = { ...(rec.printed || {}) }; for (const k of opts.inc) out.printed[k] = (out.printed[k] || 0) + 1; }
   const send = () => backend.patchRecord(id, { ...fields, rev: out.rev, updatedAtClient: out.updatedAtClient }, { inc: opts.inc || [], push: h });
   if (opts.wait && state.mode === 'cloud') {
     state.posting = (state.posting || 0) + 1; emit();
+    let sent = k && inflight.get(k)?.p;
+    if (!sent) {
+      sent = send();
+      if (k) { inflight.set(k, { p: sent, h }); sent.then(() => inflight.delete(k), () => inflight.delete(k)); }
+    }
     let timer;
     const late = new Promise((_, no) => { timer = setTimeout(() => no(new SaveRefused([tr('The server has not confirmed this yet. NOTHING is shown as done: your scans are kept on this phone. Check the record in a minute, then confirm again if needed.', 'Máy chủ chưa xác nhận. CHƯA ghi nhận: các thùng đã quét vẫn giữ trên máy. Kiểm tra lại chứng từ sau một phút, rồi xác nhận lại nếu cần.')])), RECEIPT_WAIT.ms); });
-    const done = Promise.race([send(), late]).then(() => {
+    const done = Promise.race([sent, late]).then(() => {
       // Confirmed by the server: shown on top of whatever this phone has received meanwhile.
       const cur = getRecord(id) || rec;
       const conf = { ...cur, ...fields, rev: Math.max(num(cur.rev), out.rev), history: h && !(cur.history || []).some((x) => x.at === h.at && x.action === h.action) ? [...(cur.history || []), h].slice(-50) : cur.history || [] };
@@ -808,17 +903,24 @@ export const resetDemo = async () => {
 // ── Receipt confirmation ────────────────────────────────────────────────────
 
 // The receiving warehouse confirms what it counted against a handoff / transfer.
-export function confirmReceipt(id, { by, ids, note, markedAll = false }) {
+// `key` = this count's intent (kept by the receipt screen with its scans): the same count confirmed twice is sent
+// once and recorded once; a later recount gets a new key and is recorded separately (round 7, N25).
+export function confirmReceipt(id, { by, ids, note, markedAll = false, key = '' }) {
   const rec = getRecord(id);
   if (!rec) return null;
   needConnection();
-  const receipt = { by: clean(by), at: Date.now(), ids: [...ids], note: clean(note), ...(markedAll ? { markedAll: true } : {}) };
-  return patch(id, { receipt, receivedBy: rec.receivedBy || clean(by) }, { wait: true }, 'received');
+  // Without a key from the screen: the same count (same people, cartons, note) on the same receipt state is the
+  // same intent; a recount after a confirmed receipt starts from another state, so it is a new one.
+  const k = key || 'r-' + sigOf({ by: clean(by), ids: [...ids].sort(), note: clean(note), markedAll: !!markedAll, on: (rec.receipt && (rec.receipt.key || rec.receipt.at)) || 'none' });
+  const receipt = { by: clean(by), at: Date.now(), ids: [...ids], note: clean(note), key: k, ...(markedAll ? { markedAll: true } : {}) };
+  return patch(id, { receipt, receivedBy: rec.receivedBy || clean(by) }, { wait: true, key: k, done: (r) => !!(r.receipt && r.receipt.key === k) }, 'received');
 }
 
+// Undoing one receipt is one intent (its key follows the receipt it undoes).
 export function clearReceipt(id) {
   const rec = getRecord(id);
   if (!rec) return null;
   needConnection();
-  return patch(id, { receipt: null }, { wait: true }, 'receipt-cleared');
+  const k = 'undo-' + ((rec.receipt && (rec.receipt.key || rec.receipt.at)) || 'none');
+  return patch(id, { receipt: null }, { wait: true, key: k, done: (r) => !r.receipt }, 'receipt-cleared');
 }

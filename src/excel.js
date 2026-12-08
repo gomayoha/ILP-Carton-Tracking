@@ -248,7 +248,7 @@ export async function downloadStockRows(records, settings, label, all = null) {
   }
   if (blocks.exceptions.length) {
     const head = ['Doc no', 'Date', 'Carton', 'Item', 'Quantity tried', 'Quantity counted', 'Not counted', 'Why'];
-    const rows = blocks.exceptions.map((m) => { const s = (m.rec.scans || []).find((x) => x.cid === m.cid) || {}; return [m.rec.docNo || m.rec.id, m.rec.date || '', m.cid, s.code || '', m.tried, m.accepted, Math.round((m.tried - m.accepted) * 1000) / 1000, exceptionText(m)]; });
+    const rows = blocks.exceptions.map((m) => { const s = (m.rec.scans || [])[m.i] || {}; return [m.rec.docNo || m.rec.id, m.rec.date || '', m.cid, s.code || '', m.tried, m.accepted, Math.round((m.tried - m.accepted) * 1000) / 1000, exceptionText(m)]; });
     X.utils.book_append_sheet(wb, sheetFrom(X, [head, ...rows], [14, 12, 18, 18, 12, 12, 12, 40], [1]), 'Not counted');
   }
   if (!blocks.length) X.utils.book_append_sheet(wb, X.utils.aoa_to_sheet([['No movements in this selection']]), 'Empty');

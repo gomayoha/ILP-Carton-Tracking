@@ -255,6 +255,32 @@ export async function fetchPosted(wh, nums) {
   return out;
 }
 
+// Old records (saved before posting, no posting numbers), round 7, N20. meta/legacy = { ids, count, at, by },
+// written once by an admin after checking them against Excel; phones must hold every one before posting.
+export async function readLegacy() {
+  const d = await fs.getDocFromServer(fs.doc(db, 'meta', 'legacy'));
+  return d.exists() ? d.data() : null;
+}
+// The records with these IDs, straight from the server.
+export async function fetchIds(ids) {
+  const out = [];
+  for (let i = 0; i < ids.length; i += 30) {
+    const snap = await fs.getDocsFromServer(fs.query(fs.collection(db, 'records'), fs.where(fs.documentId(), 'in', ids.slice(i, i + 30))));
+    snap.forEach((d) => out.push({ id: d.id, data: plain(d.data()) }));
+  }
+  return out;
+}
+// Admin, once: every record on the server without posting numbers (reads the whole collection; small before go-live).
+export async function listUnnumbered() {
+  const snap = await fs.getDocsFromServer(fs.collection(db, 'records'));
+  const out = [];
+  snap.forEach((d) => { const x = d.data(); if (!x.seqs || !Object.keys(x.seqs).length) out.push({ id: d.id, docNo: x.docNo || '', type: x.type || '', date: x.date || '', status: x.status || '', deleted: !!x.deleted }); });
+  return out.sort((a, b) => (a.date || '').localeCompare(b.date || ''));
+}
+export function sealLegacy(data) {
+  return fs.setDoc(fs.doc(db, 'meta', 'legacy'), data);
+}
+
 // The server's counters for these warehouses: { warehouse: seq }.
 export async function readHeads(whs) {
   const out = {};

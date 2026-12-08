@@ -676,6 +676,10 @@
       // Gap fill by posting number (round 6, N20); sv.noFetch = the query fails (server unreachable for it).
       sv.fetchPosted = async (w, nums) => { sv.fetches += 1; if (sv.noFetch) throw new Error('unavailable'); return [...sv.docs.values()].filter((d) => ((d.seqs || {})[w] || []).some((n) => nums.includes(n))).map((d) => ({ id: d.id, data: structuredClone(d) })); };
       sv.readHeads = async (whs) => Object.fromEntries(whs.map((w) => [w, sv.heads.get(w) || 0]));
+      // Old records without posting numbers, as sealed by the admin (round 7, N20): by default every unnumbered
+      // record on the server (the seal is frozen: no new unnumbered record can be created). sv.legacy = null → not sealed.
+      sv.readLegacy = async () => (sv.legacy !== undefined ? sv.legacy : { ids: [...sv.docs.values()].filter((d) => !d.seqs).map((d) => d.id) });
+      sv.fetchIds = async (ids) => { sv.idFetches = (sv.idFetches || 0) + 1; if (sv.noFetch) throw new Error('unavailable'); return ids.filter((id) => sv.docs.has(id)).map((id) => ({ id, data: structuredClone(sv.docs.get(id)) })); };
       // Another phone saving directly (it has seen everything on the server).
       sv.other = (rec, key = 'other-' + rec.id) => sv.post({ id: rec.id, whs: [rec.fromWh, rec.toWh].filter(Boolean), known: Object.fromEntries([rec.fromWh, rec.toWh].filter(Boolean).map((w) => [w, sv.heads.get(w) || 0])), key, create: true, data: { ...rec, rev: 1 } });
       sv.otherEdit = (id, fields, key) => { const r = sv.docs.get(id); return sv.post({ id, whs: [r.fromWh, r.toWh].filter(Boolean), known: Object.fromEntries([r.fromWh, r.toWh].filter(Boolean).map((w) => [w, sv.heads.get(w) || 0])), key, data: fields, push: { at: Date.now(), action: 'edited', fields: Object.keys(fields) } }); };
@@ -868,6 +872,132 @@
     store.records.set(i17.id, i17);
     store.records.set('R6RET017', { id: 'R6RET017', docNo: 'R6RET017', type: 'transfer', ret: true, reqNo: '', fromWh: 'PRO', toWh: 'PACK', date: '2026-01-03', status: 'active', lines: [], scans: [{ cid: A, code: 'X', unit: 'piece', qty: 30, full: 30 }] });
     eq('R6 N17: carton A has an unresolved return → disputed (not taken on a shipment); B is not', [!!disputed(A, 'NEWSHIP'), !!disputed(B, 'NEWSHIP')], [true, false]);
+
+    // ── ChatGPT round 7 (9 Dec 2026): its retest kit as permanent tests, each with a positive control ──
+    {
+      const XL7 = await import('../src/excel.js');
+      const whSums = (all) => XL7.stockRows(all, DEFAULT_SETTINGS).map((b) => [b.wh.code, b.rows.reduce((n, r) => n + r[3], 0)]);
+      const trf = (id, cid, q, date) => { const r = { ...ship(id, cid, q, date), type: 'transfer', toWh: 'PRINT' }; r.scans[0].full = q; return r; };
+      const edit = (id, fn, opts = {}) => { const b = structuredClone(store.records.get(id)); return tryErrA(() => saveRecord(fn(structuredClone(b)), 'edited', { base: b, check: saveChecks, ...opts })); };
+
+      // N17: disputed cartons at FINAL save (the state from the R6 N17 test above: A has a GR-less return)
+      const e17 = await tryErrA(() => save(ship('R7HLD001', A, 10, '2026-01-04')));
+      eq('R7 N17: a prepared shipment of 10 from a disputed carton → refused at save, nothing stored', [/unresolved stock problem/.test(e17 || ''), sv.docs.has('R7HLD001')], [true, false]);
+      eq('R7 N17 control: the same shipment from carton B (no problem) → saved', await tryErrA(() => save(ship('R7HLD002', B, 10, '2026-01-04'))), null);
+      eq('R7 N17: a record that already held B keeps it on a note edit', await edit('R7HLD002', (r) => ({ ...r, remark: 'checked' })), null);
+      store.records.set('R6RET017', { ...store.records.get('R6RET017'), status: 'void' });
+      eq('R7 N17: after the office voids the unresolved return, A can go out again', await tryErrA(() => save(ship('R7HLD003', A, 10, '2026-01-04'))), null);
+      // a dispute that arrives AFTER the carton was scanned (draft): checked again at save
+      sv = await start();
+      const draft = ship('R7HLD004', A, 10, '2026-01-04');
+      store.records.set('R7IS004', { id: 'R7IS004', docNo: 'R7IS004', type: 'transfer', issue: true, reqNo: 'GR 4', fromWh: 'PACK', toWh: 'PRO', date: '2026-01-02', status: 'active', lines: [], scans: [{ cid: A, code: 'X', unit: 'piece', qty: 30, full: 100 }] });
+      store.records.set('R7RT004', { id: 'R7RT004', docNo: 'R7RT004', type: 'transfer', ret: true, reqNo: '', fromWh: 'PRO', toWh: 'PACK', date: '2026-01-03', status: 'active', lines: [], scans: [{ cid: A, code: 'X', unit: 'piece', qty: 30, full: 30 }] });
+      const e17b = await tryErrA(() => saveRecord(draft, 'created', { check: saveChecks, resume: true }));
+      eq('R7 N17: dispute arrived after scanning (restored draft) → refused at save', [/unresolved stock problem/.test(e17b || ''), sv.docs.has('R7HLD004')], [true, false]);
+
+      // N16: the original pick allowance survives removal / replacement of the list
+      sv = await start();
+      store.staff = { role: 'operator', active: true, whs: ['PACK'] };
+      await save({ ...ship('R7PCK001', A, 20), pick: [{ code: 'X', qty: 20 }] });
+      const e16a = await edit('R7PCK001', (r) => ({ ...r, pick: [], scans: [{ ...r.scans[0], qty: 80 }] }));
+      eq('R7 N16: operator removes the list AND ships 80 against 20 → refused, server keeps 20', [/Only a supervisor can change or remove/.test(e16a || ''), sv.docs.get('R7PCK001').scans[0].qty, sv.docs.get('R7PCK001').pick], [true, 20, [{ code: 'X', qty: 20 }]]);
+      const e16b = await edit('R7PCK001', (r) => ({ ...r, pick: [] }));
+      eq('R7 N16: operator only removes the list (step 1 of 2 separate saves) → refused', /Only a supervisor/.test(e16b || ''), true);
+      const e16c = await edit('R7PCK001', (r) => ({ ...r, pick: [{ code: 'X', qty: 20 }, { code: 'Y', qty: 50 }] }));
+      eq('R7 N16: operator replaces the list with a bigger one → refused', /Only a supervisor/.test(e16c || ''), true);
+      eq('R7 N16 control: operator note edit → saved', await edit('R7PCK001', (r) => ({ ...r, remark: 'ok' })), null);
+      eq('R7 N16 control: operator reduces the scan 20 → 15 → saved', [await edit('R7PCK001', (r) => ({ ...r, scans: [{ ...r.scans[0], qty: 15 }] })), sv.docs.get('R7PCK001').scans[0].qty], [null, 15]);
+      await save(ship('R7PCK002', B, 10));
+      eq('R7 N16 control: operator adds a list to a shipment that had none (a limit, not a raise) → saved', await edit('R7PCK002', (r) => ({ ...r, pick: [{ code: 'X', qty: 10 }] })), null);
+      store.staff = { role: 'supervisor', active: true, whs: ['PACK'] };
+      eq('R7 N16 control: a supervisor removes the list → saved', [await edit('R7PCK001', (r) => ({ ...r, pick: [] })), sv.docs.get('R7PCK001').pick], [null, []]);
+      store.staff = null;
+
+      // N22: void / restore / dates / stale drafts must not silently change a whole-carton transfer
+      sv = await start();
+      await save(ship('R7PRT001', A, 30));
+      await save(trf('R7MOV001', A, 70, '2026-01-03'));
+      const e22 = await tryErrA(() => voidRecord('R7PRT001', 'correction'));
+      const all22 = [...sv.docs.values()];
+      const a22 = currentStock(all22).find((c) => c.cid === A);
+      eq('R7 N22: void the 30 shipment after the remaining 70 went to PRINT → refused; PRINT 70; signed rows PACK 100, PRINT 70; no conflict', [/Cannot void: it is used by R7MOV001/.test(e22 || ''), a22.wh, a22.qty, whSums(all22), stockConflicts(all22).length], [true, 'PRINT', 70, [['PACK', 100], ['PRINT', 70]], 0]);
+      const e22b = await edit('R7PRT001', (r) => ({ ...r, date: '2026-01-05' }));
+      eq('R7 N22: moving the shipment after the transfer (date) → refused', !!e22b, true);
+      eq('R7 N22 control: correct order — void the transfer first, then the shipment → both voided', [await tryErrA(() => voidRecord('R7MOV001', 'x')), await tryErrA(() => voidRecord('R7PRT001', 'x')), currentStock([...sv.docs.values()]).find((c) => c.cid === A).qty], [null, null, 100]);
+      sv = await start();
+      await save(ship('R7PRT002', A, 30));
+      await voidRecord('R7PRT002', 'mistake');
+      await save(trf('R7MOV002', A, 100, '2026-01-03'));
+      eq('R7 N22: restore the voided 30 after the whole 100 was transferred → refused', /Cannot restore: R7MOV002/.test((await tryErrA(() => restoreRecord('R7PRT002'))) || ''), true);
+      sv = await start();
+      const stale = trf('R7MOV003', A, 100, '2026-01-03');
+      await sv.other(ship('R7OTH003', A, 30)); setTimeout(() => sv.deliver('R7OTH003'), 50);
+      eq('R7 N22: stale transfer draft of 100 after another phone shipped 30 → refused', /100 taken but only 70/.test((await tryErrA(() => save(stale))) || ''), true);
+      sv = await start();
+      await save(ship('R7PRT004', A, 30)); await save(ship('R7PRT005', A, 20, '2026-01-03'));
+      eq('R7 N22 control: void of a partial shipment followed only by another partial shipment → allowed (80 back)', [await tryErrA(() => voidRecord('R7PRT004', 'x')), currentStock([...sv.docs.values()]).find((c) => c.cid === A).qty], [null, 80]);
+
+      // N19 / N20: the follow-up is checked against what is left; old unnumbered records must all be on the phone
+      sv = await start();
+      await save(ship('R7SHP070', A, 70));
+      eq('R7 N19 app: 31 more from the 30 left → refused', /31 taken but only 30/.test((await tryErrA(() => save(ship('R7SHP031', A, 31, '2026-01-03')))) || ''), true);
+      eq('R7 N19 app control: exactly 30 → saved', await tryErrA(() => save(ship('R7SHP030', A, 30, '2026-01-03'))), null);
+      const legacySetup = () => { const db = mkServer(); __testBackend(db); store.records = new Map(); db.docs.set(RC.id, structuredClone(RC)); db.deliver(RC.id); db.docs.set('R7LEG001', ship('R7LEG001', A, 70)); return db; };
+      sv = legacySetup();
+      const e20 = await tryErrA(() => save(ship('R7NEW001', A, 70, '2026-01-04')));
+      eq('R7 N20: an old unnumbered shipment of 70 the phone never received → fetched before posting, 70 more refused', [/70 taken but only 30/.test(e20 || ''), sv.docs.has('R7NEW001'), sv.idFetches, stockConflicts([...sv.docs.values()]).length], [true, false, 1, 0]);
+      eq('R7 N20 control: 30 after that → saved', await tryErrA(() => save(ship('R7NEW002', A, 30, '2026-01-04'))), null);
+      sv = legacySetup(); sv.noFetch = true;
+      eq('R7 N20: the missing old record cannot be fetched → NOTHING saved', [/missing 1 old record/.test((await tryErrA(() => save(ship('R7NEW003', A, 10, '2026-01-04')))) || ''), sv.docs.has('R7NEW003')], [true, false]);
+      sv = legacySetup(); sv.legacy = null;
+      eq('R7 N20: old records not sealed by an admin yet → NOTHING saved', [/not been checked and sealed/.test((await tryErrA(() => save(ship('R7NEW004', B, 10, '2026-01-04')))) || ''), sv.docs.has('R7NEW004')], [true, false]);
+
+      // N24: the same operation ID with changed content never reports success
+      sv = await start();
+      const r24 = ship('R7RES001', A, 20);
+      await saveRecord(r24, 'created', { check: saveChecks, key: 'r7-same-key' });
+      const e24 = await tryErrA(() => saveRecord({ ...r24, scans: [{ ...r24.scans[0], qty: 80 }] }, 'created', { key: 'r7-same-key', resume: true, check: saveChecks }));
+      eq('R7 N24: create 20, resubmit the same ID + key with 80 → refused, "20 saved, 80 … NOT saved", server 20, one record', [/20 saved, 80 on this phone NOT saved/.test(e24 || ''), sv.docs.get('R7RES001').scans[0].qty, sv.heads.get('PACK')], [true, 20, 2]);
+      const h24 = sv.heads.get('PACK');
+      eq('R7 N24 control: the same content again → confirmed as the earlier save, nothing posted', [await tryErrA(() => saveRecord(r24, 'created', { key: 'r7-same-key', resume: true, check: saveChecks })), sv.heads.get('PACK')], [null, h24]);
+
+      // N23: a carton twice in one old record → each scan its own accepted amount
+      sv = await start();
+      const d23 = ship('R7DBL001', A, 70); d23.scans.push({ ...d23.scans[0] });
+      const all23 = [...sv.docs.values(), d23];
+      eq('R7 N23: same carton twice (70 + 70) in one old record → stock 100 and export 100; scan 2 counted 30', [currentStock(all23).reduce((n, c) => n + c.qty, 0), XL7.stockRows(all23, DEFAULT_SETTINGS)[0].rows.reduce((n, r) => n + r[3], 0), movementExceptions(all23).map((m) => [m.i, m.tried, m.accepted])], [100, 100, [[1, 70, 30]]]);
+
+      // N25: one intent = one receipt; a recount is separate
+      sv = await start();
+      RECEIPT_WAIT.ms = 15;
+      let sends = 0;
+      sv.patchRecord = async (id, fields, { push }) => { const n = ++sends; if (n === 1) await new Promise((ok) => setTimeout(ok, 30)); const rec = sv.docs.get(id); sv.docs.set(id, { ...rec, ...fields, rev: rec.rev + 1, history: [...rec.history, push] }); sv.deliver(id); };
+      const conf = () => confirmReceipt(RC.id, { by: 'Test', ids: [A], note: 'count' });
+      const t1 = await tryErrA(conf); const t2 = await tryErrA(conf);
+      await new Promise((ok) => setTimeout(ok, 40));
+      eq('R7 N25: first answer late (timeout), confirmed again meanwhile → sent once, ONE receipt line', [!!t1, t2, sends, sv.docs.get(RC.id).history.filter((h) => h.action === 'received').length], [true, null, 1, 1]);
+      RECEIPT_WAIT.ms = 2000;
+      const kc = () => confirmReceipt(RC.id, { by: 'Test', ids: [A], note: 'count', key: 'r7-count-1' });
+      await kc();
+      eq('R7 N25: the receipt screen confirms its count (its own key) again after the server has it → nothing sent', [await tryErrA(kc), sends], [null, 2]);
+      await clearReceipt(RC.id);
+      eq('R7 N25 control: a deliberate recount after an undo → recorded separately', [await tryErrA(() => confirmReceipt(RC.id, { by: 'Test', ids: [A], note: 'count' })), sv.docs.get(RC.id).history.filter((h) => h.action === 'received').length], [null, 3]);
+      sends = 0; RECEIPT_WAIT.ms = 15;
+      const u1 = await tryErrA(() => clearReceipt(RC.id)); const u2 = await tryErrA(() => clearReceipt(RC.id));
+      await new Promise((ok) => setTimeout(ok, 40));
+      eq('R7 N25: undo, late answer, undo again → sent once, ONE undo line', [!!u1, u2, sends, sv.docs.get(RC.id).history.filter((h) => h.action === 'receipt-cleared').length], [true, null, 1, 2]);
+      eq('R7 N25: the receipt line records which count it was (key), the undo names the receipt it undid', [sv.docs.get(RC.id).history.filter((h) => h.action === 'received').map((h) => !!h.key), sv.docs.get(RC.id).history.filter((h) => h.action === 'receipt-cleared').every((h) => /^undo-/.test(h.key))], [[true, true, true], true]);
+      RECEIPT_WAIT.ms = 20000;
+
+      // N27: an operator's saves never overwrite an item's description / reference
+      sv = await start();
+      const learnedItems = []; sv.saveItem = async (it) => { learnedItems.push(it); };
+      store.staff = { role: 'operator', active: true, whs: ['PACK'] };
+      await save({ ...RC, id: 'R7RCV001', docNo: 'R7RCV001', lines: [{ ln: 1, code: 'NEWCODE7', desc: 'Some text', ref: 'REF7', qty: 100, ppc: 50, unit: 'piece' }] });
+      store.staff = null;
+      const li = learnedItems.find((x) => x.code === 'NEWCODE7') || {};
+      eq('R7 N27: operator receipt teaches carton size only (no description / reference)', [li.ppc, 'desc' in li, 'ref' in li], [50, false, false]);
+    }
 
     Object.assign(postingTries, keepTries);
     store.records = keep; store.settings = keepSet; store.sync = keepSync; store.mode = keepMode; __testBackend(null);

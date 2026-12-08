@@ -2,7 +2,7 @@
 
 import { html, useState, useRef } from '../../vendor/preact-htm.js';
 import { tr } from '../i18n.js';
-import { useStore, getRecord, findCarton, voidRecord, restoreRecord, recordsUsingCartonsOf, statusBlockers, markPrinted, toast, docNoTaken, confirmReceipt, clearReceipt } from '../store.js';
+import { useStore, getRecord, findCarton, voidRecord, restoreRecord, recordsUsingCartonsOf, statusBlockers, markPrinted, toast, docNoTaken, confirmReceipt, clearReceipt, newOpKey } from '../store.js';
 import { Icon, Btn, Chip, PageHead, Confirm, Empty, Modal, Field, Input } from '../components.js';
 import { CountResult, editDraft } from './record-form.js';
 import { typeName, totals, recordCartons, scanGroups, notation, unitLabel, fmtWO, packingRows, movementBlocks, warehouse, hasReceipt, receiptState, expectedCartonIds, pickProgress, supplierStickerRows, supplierEmail, currentStock, qtyText, movementExceptions } from '../model.js';
@@ -32,11 +32,18 @@ function ReceiptModal({ rec, onClose }) {
   const [by, setBy] = useState(draft.by || rec.receipt?.by || rec.receivedBy || '');
   const [note, setNote] = useState(draft.note ?? rec.receipt?.note ?? '');
   const [log, setLog] = useState([]);
+  // This count's intent key, kept with the scans (round 7, N25): confirming the same count again (late answer,
+  // reload) is recorded once; a new count after a confirmed one gets a new key.
+  const keyRef = useRef(draft.key || newOpKey());
+  const busyRef = useRef(false);
   const add = (msg, kind) => setLog((l) => [{ msg, kind }, ...l].slice(0, 20));
-  const store_ = (n, more = {}) => { try { localStorage.setItem(keep, JSON.stringify({ ids: [...n], bulk, by, note, ...more })); } catch {} };
+  const store_ = (n, more = {}) => { try { localStorage.setItem(keep, JSON.stringify({ ids: [...n], bulk, by, note, key: keyRef.current, ...more })); } catch {} };
   const mark = (cid) => { const n = new Set(idsRef.current); n.add(cid); idsRef.current = n; setIds(n); store_(n); };
 
   const onCode = (text) => {
+    // While the server is answering, the count is frozen: a carton scanned now would be lost when the draft is
+    // cleared after the confirmation (round 7, N25).
+    if (busyRef.current) { feedback(false); add(tr('Wait: saving the count. Scan again after the answer.', 'Chờ: đang lưu. Quét lại sau khi có kết quả.'), 'warn'); return; }
     const p = parseScan(text);
     if (!p || !p.cartonId) { feedback(false); add(tr('Not a carton label', 'Không phải nhãn thùng'), 'bad'); return; }
     if (!expected.includes(p.cartonId)) { feedback(false); add(`${p.cartonId} — ${tr('not on this slip', 'không có trong phiếu này')}`, 'bad'); return; }
@@ -53,17 +60,18 @@ function ReceiptModal({ rec, onClose }) {
     // Without a connection nothing is saved and the counted cartons stay on this phone.
     // Cloud: nothing is shown as confirmed and the scans stay on this phone until the SERVER has the receipt
     // (ChatGPT round 6, N25); a refusal or no answer leaves everything as it was, ready to confirm again.
-    setBusy(true);
-    try { await confirmReceipt(rec.id, { by, ids: [...ids], note, markedAll: bulk }); } catch (e) { setBusy(false); toast(e.message || String(e), 'bad', 10000); return; }
-    setBusy(false);
+    setBusy(true); busyRef.current = true;
+    store_(idsRef.current);
+    try { await confirmReceipt(rec.id, { by, ids: [...idsRef.current], note, markedAll: bulk, key: keyRef.current }); } catch (e) { setBusy(false); busyRef.current = false; toast(e.message || String(e), 'bad', 10000); return; }
+    setBusy(false); busyRef.current = false;
     try { localStorage.removeItem(keep); } catch {}
     toast(missing ? tr(`Receipt confirmed — ${missing} carton(s) not counted.`, `Đã xác nhận — còn ${missing} thùng chưa đếm.`) : tr('Receipt confirmed.', 'Đã xác nhận nhận hàng.'), missing ? 'warn' : 'ok');
     onClose();
   };
   return html`<${Modal} title=${tr('Confirm receipt', 'Xác nhận nhận hàng')} onClose=${onClose} wide footer=${html`<span class="muted">${busy ? tr('Saving… waiting for the server to accept it', 'Đang lưu… chờ máy chủ chấp nhận') : html`${ids.size} / ${expected.length} ${tr('cartons counted', 'thùng đã đếm')}`}</span><${Btn} onClick=${onClose} disabled=${busy}>${tr('Cancel', 'Hủy')}</${Btn}><${Btn} kind="primary" icon="check" onClick=${confirm} disabled=${busy}>${busy ? tr('Saving…', 'Đang lưu…') : tr('Confirm receipt', 'Xác nhận')}</${Btn}>`}>
     <div class="form-grid">
-      <${Field} label=${tr('Received by', 'Người nhận')} required><${Input} value=${by} onInput=${(v) => { setBy(v); store_(idsRef.current, { by: v }); }} /></${Field}>
-      <${Field} label=${bulk ? tr('Reason for not scanning (required)', 'Lý do không quét (bắt buộc)') : tr('Note (e.g. shortage)', 'Ghi chú (vd: thiếu hàng)')} required=${bulk}><${Input} value=${note} onInput=${(v) => { setNote(v); store_(idsRef.current, { note: v }); }} /></${Field}>
+      <${Field} label=${tr('Received by', 'Người nhận')} required><${Input} value=${by} disabled=${busy} onInput=${(v) => { setBy(v); store_(idsRef.current, { by: v }); }} /></${Field}>
+      <${Field} label=${bulk ? tr('Reason for not scanning (required)', 'Lý do không quét (bắt buộc)') : tr('Note (e.g. shortage)', 'Ghi chú (vd: thiếu hàng)')} required=${bulk}><${Input} value=${note} disabled=${busy} onInput=${(v) => { setNote(v); store_(idsRef.current, { note: v }); }} /></${Field}>
     </div>
     <div class="scan-layout in-modal">
       <${Scanner} onCode=${onCode} compact />
@@ -71,7 +79,7 @@ function ReceiptModal({ rec, onClose }) {
     </div>
     ${bulk
       ? html`<p class="bad-text small"><b>${tr('All marked as received WITHOUT scanning.', 'Đã đánh dấu nhận đủ KHÔNG quét.')}</b> ${tr('This is recorded on the receipt. Write the reason in the note.', 'Điều này được ghi lại. Hãy ghi lý do vào ghi chú.')}</p>`
-      : html`<${Btn} small onClick=${() => { const n = new Set(expected); idsRef.current = n; setIds(n); store_(n, { bulk: true }); setBulk(true); }}>${tr('Mark all received without scanning (needs a reason)', 'Đánh dấu nhận đủ không quét (cần lý do)')}</${Btn}>`}
+      : html`<${Btn} small disabled=${busy} onClick=${() => { const n = new Set(expected); idsRef.current = n; setIds(n); store_(n, { bulk: true }); setBulk(true); }}>${tr('Mark all received without scanning (needs a reason)', 'Đánh dấu nhận đủ không quét (cần lý do)')}</${Btn}>`}
   </${Modal}>`;
 }
 const clean_ = (v) => String(v ?? '').trim();

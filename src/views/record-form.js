@@ -2,7 +2,7 @@
 
 import { html, useState, useEffect, useRef } from '../../vendor/preact-htm.js';
 import { tr } from '../i18n.js';
-import { useStore, getRecord, newRecord, saveRecord, saveChecks, docNoTaken, nextDocNo, findCarton, cartonLocation, toast, state, PRACTICE, newOpKey, opResult, disputed as disputedCarton } from '../store.js';
+import { useStore, getRecord, newRecord, saveRecord, saveChecks, docNoTaken, nextDocNo, findCarton, cartonLocation, toast, state, PRACTICE, newOpKey, opResult, savedMatches, unsavedText, disputed as disputedCarton } from '../store.js';
 import { Icon, Btn, Field, Input, NumInput, Select, ItemPicker, WhSelect, PageHead, Modal, Chip } from '../components.js';
 import { UNITS, FSC, perCartonNotation, handNotation, split, notation, totals, validate, typeName, scanGroups, unitLabel, recordCartons, pickFromLines, pickProgress, pickSuggest, currentStock, locLabel, closestCode, shelfCount, qtyText, openingSort, openingChecks, shelvesAlreadyStocked, OPENING_SUPPLIER, scanDecision, returnRoom, historyProblems, pickPlan } from '../model.js';
 import { num, round, fmtNum, fmtDec, newId, today, clean, go, normLoc } from '../util.js';
@@ -497,7 +497,16 @@ export function RecordForm({ type: typeProp, editId, copyFrom }) {
   // A restored draft may have been saved already (answer lost, page closed): ask the server once (round 6, N24).
   useEffect(() => {
     if (!restored || !rec._op || state.mode !== 'cloud') return;
-    opResult(rec._op).then((r) => { if (r) { setAlready(r); if (editing) dropEditDraft(rec.id); else try { localStorage.removeItem(draftKey(dKey)); } catch {} } });
+    // The draft is only thrown away when the server holds exactly what it contains; a draft with newer changes is
+    // kept and the banner says what is saved and what is not (round 7, N24).
+    opResult(rec._op).then((r) => {
+      if (!r) return;
+      const cur = recRef.current;
+      const same = savedMatches(r.rec, cur, editing ? baseRef.current : null);
+      setAlready({ ...r, same, what: same ? '' : unsavedText(r.rec, cur, editing ? baseRef.current : null) });
+      if (!same) return;
+      if (editing) dropEditDraft(rec.id); else try { localStorage.removeItem(draftKey(dKey)); } catch {}
+    });
   }, [restored]);
 
   if (editId && !editing) return html`<div class="empty"><h4>${tr('Record not found', 'Không tìm thấy chứng từ')}</h4></div>`;
@@ -595,7 +604,8 @@ export function RecordForm({ type: typeProp, editId, copyFrom }) {
 
   return html`
     <${PageHead} back=${editing ? '#/r/' + rec.id : '#/'} eyebrow=${editing ? tr('Edit', 'Sửa') : tr('New', 'Tạo mới')} title=${titles[0]} sub=${titles[1]} />
-    ${already && html`<div class="banner info"><${Icon} name="check" /><div><b>${tr('This was already saved', 'Đã được lưu trước đó')}</b> (${new Date(already.at || Date.now()).toLocaleString()}). ${tr('The server has it; nothing more to do.', 'Máy chủ đã có; không cần làm gì thêm.')} <a class="link" href=${'#/r/' + already.id}>${tr('Open the record', 'Mở chứng từ')} →</a></div></div>`}
+    ${already && already.same && html`<div class="banner info"><${Icon} name="check" /><div><b>${tr('This was already saved', 'Đã được lưu trước đó')}</b> (${new Date(already.at || Date.now()).toLocaleString()}). ${tr('The server has it; nothing more to do.', 'Máy chủ đã có; không cần làm gì thêm.')} <a class="link" href=${'#/r/' + already.id}>${tr('Open the record', 'Mở chứng từ')} →</a></div></div>`}
+    ${already && !already.same && html`<div class="banner warn"><${Icon} name="alert" /><div><b>${tr('An earlier version of this was saved', 'Một phiên bản trước đã được lưu')}</b> (${new Date(already.at || Date.now()).toLocaleString()}), ${tr('but NOT what is on this screen', 'nhưng nội dung trên màn hình này CHƯA được lưu')}${already.what ? ` (${already.what})` : ''}. ${tr('Your changes are kept here. Open the saved record and make them there; saving this screen again will not create a second record.', 'Thay đổi vẫn giữ ở đây. Mở chứng từ đã lưu và sửa ở đó; lưu lại màn hình này không tạo chứng từ thứ hai.')} <a class="link" href=${'#/r/' + already.id}>${tr('Open the saved record', 'Mở chứng từ đã lưu')} →</a></div></div>`}
     ${storageBad && html`<div class="banner bad"><${Icon} name="alert" /><div><b>${tr('This phone cannot keep a copy of your work', 'Điện thoại này không lưu tạm được dữ liệu')}</b> — ${tr('its storage is full or blocked. Do not close this page before the save is confirmed; free some space on the phone.', 'bộ nhớ đầy hoặc bị chặn. Đừng đóng trang trước khi lưu xong; hãy giải phóng bộ nhớ điện thoại.')}</div></div>`}
     ${restored && !already && html`<div class="banner info"><${Icon} name="undo" /><div>${editing ? tr('Your unsaved changes to this record were restored from this phone. Save to send them.', 'Đã khôi phục các thay đổi chưa lưu của chứng từ này trên máy. Bấm Lưu để gửi.') : tr('Your unsaved draft was restored.', 'Đã khôi phục bản nháp chưa lưu.')} <button class="link" onClick=${discardDraft}>${editing ? tr('Throw them away', 'Bỏ các thay đổi') : tr('Start fresh instead', 'Bắt đầu lại từ đầu')}</button></div></div>`}
     ${printedBefore && html`<div class="banner warn"><${Icon} name="alert" /><div>${tr('Labels for this record were already printed. If you change quantities or pcs per carton, reprint the labels for those lines.', 'Nhãn của chứng từ này đã được in. Nếu thay đổi số lượng hoặc SL/thùng, hãy in lại nhãn cho các dòng đó.')}</div></div>`}

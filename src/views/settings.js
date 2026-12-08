@@ -2,7 +2,7 @@
 
 import { html, useState } from '../../vendor/preact-htm.js';
 import { tr, getLang, setLang } from '../i18n.js';
-import { useStore, saveDevice, saveSettings, toast, signOut, resetDemo, DEFAULT_SETTINGS, PRACTICE, setPractice, listStaff, saveStaff } from '../store.js';
+import { useStore, saveDevice, saveSettings, toast, signOut, resetDemo, DEFAULT_SETTINGS, PRACTICE, setPractice, listStaff, saveStaff, listOldRecords, sealOldRecords, readOldSeal } from '../store.js';
 import { Icon, Btn, PageHead, Field, Input, Select, Confirm, Chip, WhSelect } from '../components.js';
 import { LABEL_PRESETS, printLabels } from '../print.js';
 import { FIREBASE_CONFIG, REQUIRE_LOGIN, APP_VERSION } from '../config.js';
@@ -48,6 +48,31 @@ function StaffAccounts({ warehouses }) {
       <p class="muted small">${tr('A transfer or a raw-material issue needs BOTH warehouses ticked (e.g. PRINT and PRO).', 'Chuyển kho hoặc xuất nguyên liệu cần chọn CẢ HAI kho (vd. PRINT và PRO).')}</p>
       <div class="row-actions"><${Btn} onClick=${() => setForm(null)} disabled=${busy}>${tr('Cancel', 'Hủy')}</${Btn}><${Btn} kind="primary" onClick=${save} disabled=${busy}>${busy ? tr('Saving…', 'Đang lưu…') : tr('Save account', 'Lưu tài khoản')}</${Btn}></div>`
     : html`<div class="row-actions"><${Btn} icon="plus" onClick=${() => setForm({ email: '', name: '', role: 'operator', whs: [], active: true })}>${tr('Add a person', 'Thêm người')}</${Btn}></div>`}`;
+}
+
+// Records saved before v1.12.0 carry no posting numbers. An admin checks them against the Excel stock report
+// once and seals the list; until then nothing can be saved (round 7, N20).
+function OldRecords() {
+  const [seal, setSeal] = useState(undefined);
+  const [list, setList] = useState(null);
+  const [ok, setOk] = useState(false);
+  const [busy, setBusy] = useState(false);
+  if (seal === undefined) { readOldSeal().then((x) => setSeal(x || null)); return html`<p class="muted">${tr('Loading…', 'Đang tải…')}</p>`; }
+  const load = async () => { setBusy(true); try { setList(await listOldRecords()); } catch (e) { toast(tr(`Could not read the records (${e.code || e.message || e}).`, `Không đọc được chứng từ (${e.code || e.message || e}).`), 'bad', 8000); } setBusy(false); };
+  const doSeal = async () => {
+    setBusy(true);
+    try { await sealOldRecords(list.map((r) => r.id)); setSeal(await readOldSeal()); setList(null); setOk(false); toast(tr('Old records sealed. Saving is open.', 'Đã khóa chứng từ cũ. Có thể lưu.')); }
+    catch (e) { toast(tr(`Not sealed (${e.code || e.message || e}).`, `Chưa khóa (${e.code || e.message || e}).`), 'bad', 8000); }
+    setBusy(false);
+  };
+  return html`
+    <p class="muted small">${tr('Records saved before version 1.12.0 have no posting numbers, so a phone cannot tell by itself whether it is missing one. Check them once against the Excel stock report and note any wrong one, then seal the list. Until it is sealed, nothing can be saved (voids included). Right after sealing, void the wrong ones you noted, before the warehouses start. Every phone must hold every sealed record before it saves.', 'Chứng từ lưu trước phiên bản 1.12.0 không có số ghi sổ, nên máy không tự biết mình có thiếu chứng từ nào không. Đối chiếu một lần với báo cáo tồn kho Excel và ghi lại các phiếu sai, rồi khóa danh sách. Chưa khóa thì không lưu được gì (kể cả hủy phiếu). Ngay sau khi khóa, hủy các phiếu sai đã ghi lại, trước khi các kho bắt đầu. Mọi máy phải có đủ các chứng từ đã khóa trước khi lưu.')}</p>
+    <p>${seal ? html`<b>${tr('Sealed', 'Đã khóa')}</b>: ${seal.count} ${tr('old records', 'chứng từ cũ')} · ${new Date(seal.at).toLocaleString()} · ${seal.by}` : html`<b class="bad-text">${tr('Not sealed yet: saving is blocked.', 'Chưa khóa: chưa thể lưu.')}</b>`}</p>
+    ${list === null ? html`<${Btn} icon="search" onClick=${load} disabled=${busy}>${tr('List the old records on the server', 'Liệt kê chứng từ cũ trên máy chủ')}</${Btn}>` : html`
+      <div class="table-wrap"><table class="data"><thead><tr><th>${tr('Doc no.', 'Số phiếu')}</th><th>${tr('Type', 'Loại')}</th><th>${tr('Date', 'Ngày')}</th><th>${tr('Status', 'Trạng thái')}</th></tr></thead>
+        <tbody>${list.length ? list.map((r) => html`<tr><td class="mono">${r.docNo || r.id}</td><td>${typeName(r.type)}</td><td>${r.date}</td><td>${r.deleted ? tr('deleted', 'đã xóa') : r.status === 'void' ? tr('void', 'đã hủy') : tr('active', 'hiệu lực')}</td></tr>`) : html`<tr><td colspan="4" class="muted">${tr('None: every record has posting numbers.', 'Không có: mọi chứng từ đều có số ghi sổ.')}</td></tr>`}</tbody></table></div>
+      <label class="check"><input type="checkbox" checked=${ok} onChange=${(e) => setOk(e.target.checked)} /> ${tr(`These ${list.length} records were checked against the Excel stock report`, `${list.length} chứng từ này đã được đối chiếu với báo cáo tồn kho Excel`)}</label>
+      <${Btn} kind="primary" icon="check" disabled=${!ok || busy} onClick=${doSeal}>${tr('Seal the old records', 'Khóa chứng từ cũ')}</${Btn}>`}`;
 }
 
 function Warehouses({ settings }) {
@@ -158,6 +183,11 @@ export function SettingsPage() {
     ${s.mode === 'cloud' && s.staff && s.staff.role === 'admin' && html`<section class="card block-card">
       <div class="block-title"><h3>${tr('Staff accounts', 'Tài khoản nhân viên')}</h3><${Chip} kind="warn">${tr('Admins only', 'Chỉ quản trị')}</${Chip}></div>
       <${StaffAccounts} warehouses=${s.settings.warehouses} />
+    </section>`}
+
+    ${s.mode === 'cloud' && s.staff && s.staff.role === 'admin' && html`<section class="card block-card">
+      <div class="block-title"><h3>${tr('Old records (before v1.12.0)', 'Chứng từ cũ (trước v1.12.0)')}</h3><${Chip} kind="warn">${tr('Admins only', 'Chỉ quản trị')}</${Chip}></div>
+      <${OldRecords} />
     </section>`}
 
     <section class="card block-card">

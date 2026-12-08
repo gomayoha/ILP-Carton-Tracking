@@ -717,7 +717,7 @@ function replayStock(records, { onProblem = null, make, onGone = null, onMove = 
   const grKey = (v) => clean(v).toUpperCase();
   for (const r of live) {
     const takes = r.type === 'shipment' || (r.type === 'transfer' && !r.ret);
-    for (const s0 of r.scans || []) {
+    for (const [i, s0] of (r.scans || []).entries()) {
       let s = s0;
       const c = now.get(s.cid);
       if (c && r.type === 'transfer' && r.issue && !c.used && c.wh === r.fromWh) {
@@ -736,7 +736,7 @@ function replayStock(records, { onProblem = null, make, onGone = null, onMove = 
         const want = c && c.used && !typed ? num(c.qty) : num(s.qty);
         if (want > room + 1e-9) {
           if (onProblem) onProblem({ rec: r, cid: s.cid, why: 'returnOver', had: round(room, 3), took: round(want, 3) });
-          if (onMove) onMove({ rec: r, cid: s.cid, tried: round(want, 3), accepted: round(Math.max(0, room), 3), why: gr ? 'returnOver' : 'noGr' });
+          if (onMove) onMove({ rec: r, i, cid: s.cid, tried: round(want, 3), accepted: round(Math.max(0, room), 3), why: gr ? 'returnOver' : 'noGr' });
           if (!(room > 0)) continue; // nothing may come back: the carton stays where it is
           s = { ...s, qty: room };
         }
@@ -758,9 +758,9 @@ function replayStock(records, { onProblem = null, make, onGone = null, onMove = 
         else if (r.fromWh && c.wh !== r.fromWh) { why = 'otherWh'; if (onProblem) onProblem({ rec: r, cid: s.cid, why, wh: c.wh }); }
         else if (typedQ && num(s.qty) > num(c.qty) + 1e-9) {
           if (onProblem) onProblem({ rec: r, cid: s.cid, why: 'tooMuch', had: num(c.qty), took: num(s.qty) });
-          if (onMove) onMove({ rec: r, cid: s.cid, tried, accepted: round(num(c.qty), 3), why: 'tooMuch' });
+          if (onMove) onMove({ rec: r, i, cid: s.cid, tried, accepted: round(num(c.qty), 3), why: 'tooMuch' });
         }
-        if (why) { if (onMove && !(typedQ && !(num(s.qty) > 0))) onMove({ rec: r, cid: s.cid, tried, accepted: 0, why }); continue; }
+        if (why) { if (onMove && !(typedQ && !(num(s.qty) > 0))) onMove({ rec: r, i, cid: s.cid, tried, accepted: 0, why }); continue; }
       }
       if (!c) continue;
       const res = moveCarton(c, r, s);
@@ -780,14 +780,17 @@ export function movementExceptions(records) {
   replayStock(records, { make: (c, r) => ({ cid: c.id, code: c.code, unit: c.unit, qty: c.qty, wh: r.toWh, loc: '' }), onMove: (m) => out.push(m) });
   return out;
 }
-// Map recId|cid → exception, for movementBlocks.
-export const exceptionMap = (list) => new Map((list || []).map((m) => [m.rec.id + '|' + m.cid, m]));
+// Map recId|scan position → exception, for movementBlocks. By position, not by carton: an old record that holds
+// the same carton twice gets each scan's own accepted amount (ChatGPT round 7, N23).
+export const exceptionMap = (list) => new Map((list || []).map((m) => [m.rec.id + '|' + m.i, m]));
+// The exceptions of one record, by scan position (carton history, record page).
+export const exceptionFor = (exc, rec, i) => exc && exc.get(rec.id + '|' + i);
 // The record as the stock report must see it: every scan at its accepted quantity, scans that moved nothing dropped.
 export function acceptedRecord(rec, exc) {
   if (!exc || !exc.size || !(rec.scans || []).length) return rec;
   const scans = [];
-  for (const s of rec.scans) {
-    const m = exc.get(rec.id + '|' + s.cid);
+  for (const [i, s] of rec.scans.entries()) {
+    const m = exc.get(rec.id + '|' + i);
     if (!m) { scans.push(s); continue; }
     if (m.accepted > 0) scans.push({ ...s, qty: m.accepted });
   }
@@ -861,7 +864,7 @@ export function checkScans(rec, stock, opts = {}) {
 // The same checks as stable codes (review round 3): { key, d, msg }. `key` names the problem and the carton or
 // item, `d` is how far off it is, so a problem a record already had can be told apart from a new or worse one
 // even when the wording or the numbers in the message change.
-const NUMERIC_ISSUES = new Set(['over', 'retOver', 'pickOver', 'pickNot']);
+const NUMERIC_ISSUES = new Set(['over', 'retOver', 'pickOver', 'pickNot', 'whole']);
 export function scanIssues(rec, stock, { rooms = {} } = {}) {
   if (rec.count) return [];
   const errors = [];
@@ -895,6 +898,10 @@ export function scanIssues(rec, stock, { rooms = {} } = {}) {
     const where = rec.type === 'putaway' ? rec.toWh : rec.fromWh;
     if (where && c.wh !== where) add('wh|' + s.cid, 1, `Carton ${s.cid} is in ${c.wh}, not ${where}. Remove it or change the warehouse back.`, `Thùng ${s.cid} đang ở kho ${c.wh}, không phải ${where}. Xóa thùng hoặc đổi lại kho.`);
     if (rec.type !== 'putaway' && q > num(c.qty)) add('over|' + s.cid, q - num(c.qty), `Carton ${s.cid}: ${fmtQ(q)} taken but only ${fmtQ(c.qty)} in it.`, `Thùng ${s.cid}: lấy ${fmtQ(q)} nhưng chỉ còn ${fmtQ(c.qty)}.`);
+    // A plain transfer moves the WHOLE carton. Its saved quantity must still be what the carton held at that
+    // point: voiding, restoring or back-dating an earlier record must not silently change what arrived in the
+    // other warehouse (ChatGPT round 7, N22: void of a 30 shipment turned a 70 transfer into 100 in PRINT).
+    else if (rec.type === 'transfer' && !rec.issue && !rec.ret && s.qty !== undefined && s.qty !== null && s.qty !== '' && q < num(c.qty) - 1e-9) add('whole|' + s.cid, num(c.qty) - q, `Carton ${s.cid}: this transfer moved ${fmtQ(q)}, but the carton would hold ${fmtQ(c.qty)} at that point. A transfer moves the whole carton: correct or void the transfer first.`, `Thùng ${s.cid}: phiếu chuyển này chuyển ${fmtQ(q)}, nhưng lúc đó thùng sẽ có ${fmtQ(c.qty)}. Phiếu chuyển chuyển cả thùng: hãy sửa hoặc hủy phiếu chuyển trước.`);
   }
   sig = '';
   if ((rec.pick || []).length && rec.type === 'shipment') {

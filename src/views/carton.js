@@ -4,7 +4,7 @@ import { html } from '../../vendor/preact-htm.js';
 import { tr } from '../i18n.js';
 import { useStore, PRACTICE, findCarton, cartonMovements, cartonLocation, getRecord } from '../store.js';
 import { Icon, Btn, Chip, PageHead, Empty } from '../components.js';
-import { typeName, unitLabel, fmtWO, warehouse, currentStock, movementExceptions, exceptionMap } from '../model.js';
+import { typeName, unitLabel, fmtWO, warehouse, currentStock, movementExceptions } from '../model.js';
 import { exceptionText } from '../excel.js';
 import { fmtDate, fmtNum, fmtDec, num } from '../util.js';
 import { printLabels } from '../print.js';
@@ -37,8 +37,14 @@ export function CartonResult({ cid, compact }) {
   const c = opened ? { ...c0, qty: now.qty, isPartial: true, perCarton: '', location: now.loc } : now ? { ...c0, location: now.loc } : c0;
   const moves = cartonMovements(cid);
   // The history shows what the stock counted, with what was tried but not counted (ChatGPT round 6, N23).
-  const exc = exceptionMap(movementExceptions([...s.records.values()]));
-  const notCounted = (m) => { const x = exc.get(m.id + '|' + cid); return x ? html`<small class="bad-text"> · ${tr(`NOT counted: ${fmtNum(x.tried - x.accepted)} of ${fmtNum(x.tried)}`, `KHÔNG tính: ${fmtNum(x.tried - x.accepted)} / ${fmtNum(x.tried)}`)} (${exceptionText(x)})</small>` : ''; };
+  // Per record: what it tried to move of this carton and what the stock counted (a record may hold the carton twice).
+  const exc = new Map();
+  for (const x of movementExceptions([...s.records.values()])) {
+    if (x.cid !== cid) continue;
+    const o = exc.get(x.rec.id);
+    exc.set(x.rec.id, o ? { ...o, tried: o.tried + x.tried, accepted: o.accepted + x.accepted } : x);
+  }
+  const notCounted = (m) => { const x = exc.get(m.id); return x ? html`<small class="bad-text"> · ${tr(`NOT counted: ${fmtNum(x.tried - x.accepted)} of ${fmtNum(x.tried)}`, `KHÔNG tính: ${fmtNum(x.tried - x.accepted)} / ${fmtNum(x.tried)}`)} (${exceptionText(x)})</small>` : ''; };
   const loc = cartonLocation(cid);
   const wh = (code) => { const w = warehouse(s.settings, code); return tr(w.name, w.vi); };
   const voided = rec.status === 'void';

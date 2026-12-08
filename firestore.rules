@@ -1,6 +1,6 @@
 rules_version = '2';
 
-// Firestore security rules for Idea L Pack · Carton Tracking (v1.12.0, ChatGPT round 6, 9 Dec 2026).
+// Firestore security rules for Idea L Pack · Carton Tracking (v1.13.0, ChatGPT rounds 6 + 7, 9 Dec 2026).
 // Copy this whole file into Firebase console → Firestore Database → Rules → Publish, together with the
 // app of the same version (docs/SETUP.md). Older app versions can no longer save: that is intended.
 //
@@ -12,6 +12,8 @@ rules_version = '2';
 //    with the result of the operation (ops/{key}) so a retry can never save it twice.
 // 3. Nothing is ever deleted. Small updates (receipt, print counts) may change only their own fields.
 // 4. Items, the item list, settings and staff accounts can only be changed by the roles allowed to.
+//
+// 5. Records saved before posting existed are sealed once by an admin (meta/legacy); nothing is posted before that.
 //
 // What these rules can NOT check: whether a carton still holds what a record takes (rules cannot add up
 // quantities). The app checks that on the complete history before posting; a person deliberately sending
@@ -64,9 +66,22 @@ service cloud.firestore {
         && nd().postKey is string && nd().postKey.size() >= 8
         && nd().postBy == email();
     }
-    // A stock change: new operation key, every warehouse (new and old) stepped.
+    // The operation result (ops/{postKey}) is NEW and written in this same request, bound to this record, this
+    // posting and this person (round 7, N26: without it a reused or missing operation passed).
+    function opNew(id) {
+      let k = /databases/$(database)/documents/ops/$(nd().postKey);
+      let o = getAfter(k).data;
+      return !exists(k) && o.id == id && o.post == nd().post && o.by == email();
+    }
+    // Old records were checked and sealed by an admin before anything new is posted (round 7, N20).
+    function sealed() { return exists(/databases/$(database)/documents/meta/legacy); }
+    // A stock change: new operation key, every warehouse stepped, and no other warehouse in post / seqs (round 7, N27).
     function postedNew(id) {
-      return validRecord(id) && step(id, fromWh(), {}) && step(id, toWh(), {});
+      let f = fromWh();
+      let t = toWh();
+      return validRecord(id) && sealed() && opNew(id)
+        && nd().post.keys().hasOnly([f, t]) && nd().seqs.keys().hasOnly([f, t])
+        && step(id, f, {}) && step(id, t, {});
     }
     // Old and new warehouses are all stepped; a warehouse on both sides is checked once.
     function postedEdit(id) {
@@ -75,8 +90,14 @@ service cloud.firestore {
       let of = resource.data.get('fromWh', '');
       let ot = resource.data.get('toWh', '');
       let os = resource.data.get('seqs', {});
+      let op = resource.data.get('pick', []);
       return validRecord(id) && request.resource.data.type == resource.data.type && resource.data.get('deleted', false) == false
         && request.resource.data.postKey != resource.data.get('postKey', '')
+        && sealed() && opNew(id)
+        && nd().post.diff(resource.data.get('post', {})).affectedKeys().hasOnly([f, t, of, ot])
+        && nd().seqs.diff(os).affectedKeys().hasOnly([f, t, of, ot])
+        // A saved pick list is changed (raised, replaced or removed) only by a supervisor (round 7, N16).
+        && (op.size() == 0 || nd().get('pick', []) == op || supervisor())
         && step(id, f, os) && step(id, t, os)
         && (of == f || of == t || step(id, of, os)) && (ot == f || ot == t || step(id, ot, os));
     }
@@ -87,7 +108,21 @@ service cloud.firestore {
       return nd().get('history', []).hasAll(od().get('history', []))
         && nd().get('history', []).size() <= od().get('history', []).size() + 1;
     }
-    function printUpdate() { return only(['printed', 'lastPrintedAt', 'updatedAt', 'rev', 'updatedAtClient']) && revUp(); }
+    // A print count: one counter up by exactly one, by someone working in that record's warehouse (round 7, N27).
+    function mine() {
+      let f = od().get('fromWh', '');
+      let t = od().get('toWh', '');
+      return (f != '' && canWh(f)) || (t != '' && canWh(t));
+    }
+    function printUpdate() {
+      let o = od().get('printed', {});
+      let n = nd().get('printed', {});
+      let ks = n.diff(o).affectedKeys();
+      return only(['printed', 'lastPrintedAt', 'updatedAt', 'rev', 'updatedAtClient']) && revUp() && mine() && ks.size() == 1
+        && (printedOne(ks, n, o, 'labels') || printedOne(ks, n, o, 'slip') || printedOne(ks, n, o, 'packingList') || printedOne(ks, n, o, 'supplierPack'));
+    }
+    // (Rules sets cannot be indexed, so each print counter the app uses is named.)
+    function printedOne(ks, n, o, k) { return ks.hasOnly([k]) && n.get(k, 0) == o.get(k, 0) + 1; }
     function receiptUpdate() {
       return only(['receipt', 'receivedBy', 'history', 'updatedAt', 'rev', 'updatedAtClient']) && revUp() && historyGrows()
         && od().get('deleted', false) == false && canWh(od().get('toWh', ''));
@@ -104,7 +139,7 @@ service cloud.firestore {
     function linked(wh) {
       let rp = /databases/$(database)/documents/records/$(request.resource.data.last);
       let after = getAfter(rp).data;
-      return after.post[wh] == request.resource.data.seq
+      return canWh(wh) && after.post[wh] == request.resource.data.seq
         && after.postKey != (exists(rp) ? get(rp).data.get('postKey', '') : '');
     }
     match /heads/{wh} {
@@ -125,9 +160,13 @@ service cloud.firestore {
     }
 
     // ── Master data and settings ──────────────────────────────────────────────
+    // Operators' saves only teach carton size, weights, dimensions and customer; everything else in an item
+    // (reference, description, …) is changed by a supervisor (round 7, N27).
+    function learned() { return ['code', 'ppc', 'nw', 'gw', 'l', 'w', 'h', 'cust', 'updatedAt']; }
     match /items/{code} {
       allow read: if staff();
-      allow create, update: if staff();   // carton size / weights learned from saved records
+      allow create: if supervisor() || (staff() && nd().keys().hasOnly(learned()));
+      allow update: if supervisor() || (staff() && nd().diff(od()).affectedKeys().hasOnly(learned()));
       allow delete: if false;
     }
     match /itemChunks/{id} {                // the imported item list
@@ -137,7 +176,8 @@ service cloud.firestore {
     }
     match /meta/{id} {
       allow read: if staff();
-      allow create, update: if (id == 'settings' && admin()) || (id == 'itemMaster' && supervisor());
+      allow create, update: if (id == 'settings' && admin()) || (id == 'itemMaster' && supervisor())
+        || (id == 'legacy' && admin() && nd().keys().hasOnly(['ids', 'count', 'at', 'by']) && nd().ids is list);
       allow delete: if false;
     }
     match /staff/{who} {

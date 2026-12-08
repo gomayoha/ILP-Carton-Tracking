@@ -51,6 +51,12 @@ await expect('seed staff (emulator admin)', await commit('owner',
   set(`staff/${SUP}`, { role: 'supervisor', whs: ['PACK'], name: 'Sup', active: true }),
   set(`staff/${ADMIN}`, { role: 'admin', whs: [], name: 'Admin', active: true })), 200);
 
+// Old records sealed by an admin (round 7, N20): nothing is posted before.
+const receipt0 = set('records/SEAL0001', rec('SEAL0001', { type: 'inbound', fromWh: '', toWh: 'PACK', ...posted('SEAL0001', { PACK: 1 }, 'key-seal-0001') }));
+await expect('R7 N20: posting before the old records are sealed → refused', await commit(OP, receipt0, head('PACK', 1, 'SEAL0001'), op('key-seal-0001', 'SEAL0001', { PACK: 1 })), 403);
+await expect('R7 N20: an operator cannot seal', await commit(OP, set('meta/legacy', { ids: [], count: 0, at: 1, by: OP })), 403);
+await expect('R7 N20: the admin seals the old records', await commit(ADMIN, set('meta/legacy', { ids: [], count: 0, at: 1, by: ADMIN })), 200);
+
 const receipt = set('records/ABCD1234', rec('ABCD1234', { type: 'inbound', fromWh: '', toWh: 'PACK', lines: [{ ln: 1, code: 'X', qty: 100, ppc: 100 }], ...posted('ABCD1234', { PACK: 1 }, 'key-receipt-01') }));
 await expect('N19 anonymous: correct receipt + counter + op → refused', await commit(null, receipt, head('PACK', 1, 'ABCD1234'), op('key-receipt-01', 'ABCD1234', { PACK: 1 })), 403);
 await expect('signed-in operator, PACK: receipt + counter + op → accepted', await commit(OP, receipt, head('PACK', 1, 'ABCD1234'), op('key-receipt-01', 'ABCD1234', { PACK: 1 })), 200);
@@ -94,10 +100,39 @@ await expect('operator gives itself admin rights', await commit(OP, set(`staff/$
 await expect('admin adds a person', await commit(ADMIN, set('staff/new@test.example', { role: 'operator', whs: ['FR'], name: 'New', active: true })), 200);
 await expect('signed in but not on the staff list → cannot read records', (await fetch(`${URL_}/records/ABCD1234`, { headers: { Authorization: `Bearer ${token('stranger@test.example')}` } })).status, 403);
 
+// ── Round 7 (N26, N27, N16) ──
+const seqOf = async (w) => Number(((await read(`heads/${w}`)) || { fields: { seq: { integerValue: '0' } } }).fields.seq.integerValue);
+let n7 = (await seqOf('PACK')) + 1;
+const inb = (id, post, key, by = OP) => set(`records/${id}`, rec(id, { type: 'inbound', toWh: 'PACK', ...posted(id, post, key, by) }));
+await expect('R7 N26: posted record + counter WITHOUT an operation result → refused', await commit(OP, inb('R7NOOP01', { PACK: n7 }, 'r7-key-noops-1'), head('PACK', n7, 'R7NOOP01')), 403);
+await expect('R7 N26: reused operation key, its result not written again → refused', await commit(OP, inb('R7REUS01', { PACK: n7 }, 'key-receipt-01'), head('PACK', n7, 'R7REUS01')), 403);
+await expect('R7 N26: operation result naming another posting → refused', await commit(OP, inb('OPPST001', { PACK: n7 }, 'key-oppst-01'), head('PACK', n7, 'OPPST001'), op('key-oppst-01', 'OPPST001', { PACK: n7 + 5 })), 403);
+await expect('R7 N26: operation result under another person → refused', await commit(OP, inb('OPBY0001', { PACK: n7 }, 'key-opby-001'), head('PACK', n7, 'OPBY0001'), op('key-opby-001', 'OPBY0001', { PACK: n7 }, SUP)), 403);
+await expect('R7 N27: PACK receipt also advancing PRINT → refused', await commit(OP, inb('R7EXTR01', { PACK: n7, PRINT: 1 }, 'r7-key-extra-001'), head('PACK', n7, 'R7EXTR01'), head('PRINT', 1, 'R7EXTR01'), op('r7-key-extra-001', 'R7EXTR01', { PACK: n7, PRINT: 1 })), 403);
+await expect('R7 control: the same receipt, PACK only, with its operation result → accepted', await commit(OP, inb('R7EXTR01', { PACK: n7 }, 'r7-key-extra-002'), head('PACK', n7, 'R7EXTR01'), op('r7-key-extra-002', 'R7EXTR01', { PACK: n7 })), 200);
+await expect('R7 N27: operator overrides an item reference → refused', await commit(OP, set('items/X', { code: 'X', ref: 'edited', ppc: 500 })), 403);
+await expect('R7 N27 control: operator saves learned carton size / weights → accepted', await commit(OP, set('items/X', { code: 'X', ppc: 500, gw: 12.5, l: 40, w: 30, h: 20 })), 200);
+await expect('R7 N27: operator changes the description of an existing item → refused', await commit(OP, set('items/X', { code: 'X', ppc: 500, gw: 12.5, l: 40, w: 30, h: 20, desc: 'changed' })), 403);
+await expect('R7 N27 control: supervisor sets the reference → accepted', await commit(SUP, set('items/X', { code: 'X', ppc: 500, ref: 'REF-1' })), 200);
+const cur = await read('records/ABCD1234');
+const revNow = Number(cur.fields.rev.integerValue);
+const printedNow = Number(((cur.fields.printed || {}).mapValue || { fields: { labels: { integerValue: '0' } } }).fields.labels.integerValue);
+await expect('R7 N27: PRINT operator sets a PACK print count to 900 → refused', await commit(OTHER, set('records/ABCD1234', { ...rcPosted, rev: revNow + 1, printed: { labels: 900 }, lastPrintedAt: 8 })), 403);
+await expect('R7 N27: PACK operator jumps the print count by 2 → refused', await commit(OP, set('records/ABCD1234', { ...rcPosted, rev: revNow + 1, printed: { labels: printedNow + 2 }, lastPrintedAt: 8 })), 403);
+await expect('R7 N27 control: PACK operator, print count +1 → accepted', await commit(OP, set('records/ABCD1234', { ...rcPosted, rev: revNow + 1, printed: { labels: printedNow + 1 }, lastPrintedAt: 8 })), 200);
+n7 = (await seqOf('PACK')) + 1;
+const pickShip = (qty, num, seqs, key, by = OP, extra = {}) => set('records/R7PICK01', rec('R7PICK01', { type: 'shipment', fromWh: 'PACK', pick: qty === null ? [] : [{ code: 'X', qty }], ...posted('R7PICK01', { PACK: num }, key, by), seqs: { PACK: seqs }, ...extra }));
+await expect('R7 N16 setup: operator saves a shipment with pick 20', await commit(OP, pickShip(20, n7, [n7], 'r7-key-pick-001'), head('PACK', n7, 'R7PICK01'), op('r7-key-pick-001', 'R7PICK01', { PACK: n7 })), 200);
+await expect('R7 N16: operator raises the saved pick 20 → 80 → refused', await commit(OP, pickShip(80, n7 + 1, [n7, n7 + 1], 'r7-key-pick-002'), head('PACK', n7 + 1, 'R7PICK01'), op('r7-key-pick-002', 'R7PICK01', { PACK: n7 + 1 })), 403);
+await expect('R7 N16: operator removes the saved pick → refused', await commit(OP, pickShip(null, n7 + 1, [n7, n7 + 1], 'r7-key-pick-003'), head('PACK', n7 + 1, 'R7PICK01'), op('r7-key-pick-003', 'R7PICK01', { PACK: n7 + 1 })), 403);
+await expect('R7 N16 control: operator note edit, pick unchanged → accepted', await commit(OP, pickShip(20, n7 + 1, [n7, n7 + 1], 'r7-key-pick-004', OP, { remark: 'ok' }), head('PACK', n7 + 1, 'R7PICK01'), op('r7-key-pick-004', 'R7PICK01', { PACK: n7 + 1 })), 200);
+await expect('R7 N16 control: supervisor raises it → accepted', await commit(SUP, pickShip(80, n7 + 2, [n7, n7 + 1, n7 + 2], 'r7-key-pick-005', SUP), head('PACK', n7 + 2, 'R7PICK01'), op('r7-key-pick-005', 'R7PICK01', { PACK: n7 + 2 }, SUP)), 200);
+
 // Known limit (documented): rules cannot add up quantities. A hand-made request from a VALID account that
 // moves the counter correctly is accepted even if the carton is already empty. The app never sends it (it
 // checks the complete history first); stopping it on the server needs Cloud Functions (paid plan).
-await expect('KNOWN LIMIT: correctly sequenced hand-made 70 from an emptied carton (valid account)', await commit(OP, ship70('SHIP0020', 3, 'key-ship-0020'), head('PACK', 3, 'SHIP0020'), op('key-ship-0020', 'SHIP0020', { PACK: 3 })), 200);
+const nl = (await seqOf('PACK')) + 1;
+await expect('KNOWN LIMIT (N19, open): correctly sequenced hand-made 70 from an emptied carton (valid account) is still accepted', await commit(OP, ship70('SHIP0020', nl, 'key-ship-0020'), head('PACK', nl, 'SHIP0020'), op('key-ship-0020', 'SHIP0020', { PACK: nl })), 200);
 
 console.log(failed ? `${failed} failed, ${passed} passed` : `All ${passed} rules checks passed`);
 process.exitCode = failed ? 1 : 0;
