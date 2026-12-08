@@ -74,6 +74,18 @@ One column per warehouse (VN / FR / CN-EX-HK / UAE). Contact names: private memo
 - **Not answered:** Q13 volume, Q16 suppliers (whole rows empty), France picking, most UAE cells, "Material types" sheet. From the reports (Jan–Nov 2026, item lines, not cartons; the Trading CARTONS column is empty): raw materials ≈17 in / 18 out lines a week, 995 item codes, 67 suppliers (top 8 ≈ 74 % of receipts), units sheet / kg / piece / roll / box / litre; Print ≈12 in / 37 out; Trading ≈24 in / 29 out (in = mostly "transfer from print").
 - The "2 Raw Material WH PRINT 04-12-2026.xlsx" she sent is identical to the 4 Dec copy.
 
+## Ms Ly's answers to the 8 last questions (8 Dec 2026, "Copy of QR Tracking - last questions 7 Dec 2026.xlsx")
+- Volume / suppliers: "can not confirm" (depends on production planning / Purchasing) → use the report figures as estimates.
+- Q1 GR number: **yes** = Production's material request number; record it on each raw-material issue.
+- Q2 raw material stickers: "everything that arrives must have a label showing what it is" → every unit gets a sticker (roll, bag, drum, carton); exact unit still to agree when building.
+- Q3 Pack CN: no yes/no; she named Pack CN's Purchasing Manager as the contact (name in private memory) → Yohan to ask that person directly.
+- Q4 PNK / PXK: VN numbers are pre-printed in the receive / delivery notebooks → keep typing them; FR and CN don't use them.
+- Q5 shelf names: **"A0303" = Rack A, POSITION 03, LEVEL 03** (position before level — the opposite of France's A.1.1 Rack.Level.Position). Same in VN and CN.
+- Q6 China sticker size: not answered (cell shows #VALUE!).
+- Q7 France picks with the same printed pick list: yes.
+- Q8 label existing stock: **30 Dec 2026 in Vietnam, France and China**.
+- MD (Mr Sam) emailed 8 Dec 2026 08:5x that no meeting had been scheduled; Yohan set it for 8 Dec 2026, 3:30 PM.
+
 ## Open questions for Yohan (ask one at a time, when relevant)
 1. "Pur" = Purchasing (Ms Ly, 25 Nov 2026), so "PUR WH" likely means the warehouse receiving purchased goods — confirm. Ms Ly asked for a live demo meeting (stock in → stickers → stock out).
 2. Label printer and stock actually available (thermal model/size or A4 sticker sheets).
