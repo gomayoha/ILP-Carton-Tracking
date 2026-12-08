@@ -4,7 +4,7 @@ import { html, useState } from '../../vendor/preact-htm.js';
 import { tr } from '../i18n.js';
 import { useStore, recordsList, toast } from '../store.js';
 import { Icon, Btn, PageHead, Empty, Input, Select } from '../components.js';
-import { totals, typeShort, movementBlocks, recKind } from '../model.js';
+import { totals, typeShort, movementBlocks, recKind, qtyText, mergeUnits } from '../model.js';
 import { today, addDays, norm, fmtNum, toTSV, copyText } from '../util.js';
 import { RecordRow } from './home.js';
 import { downloadStockRows, downloadLines, stockRows } from '../excel.js';
@@ -44,7 +44,7 @@ export function RecordsPage({ query }) {
     (status === 'all' || (status === 'void' ? r.status === 'void' : r.status !== 'void')) &&
     (!lo || (r.date >= lo && r.date <= hi)) && matches(r, q));
 
-  const sumQty = list.filter((r) => r.status !== 'void').reduce((a, r) => a + totals(r).qty, 0);
+  const sumQty = qtyText(mergeUnits(list.filter((r) => r.status !== 'void').map((r) => totals(r).byUnit)));
   const sumCtn = list.filter((r) => r.status !== 'void').reduce((a, r) => a + totals(r).cartons, 0);
   const label = range === 'today' ? today() : lo ? `${lo} to ${hi === '9999' ? today() : hi}` : 'all';
 
@@ -78,7 +78,7 @@ export function RecordsPage({ query }) {
     </div>
 
     <div class="list-head">
-      <p><b>${list.length}</b> ${tr('records', 'chứng từ')} · ${fmtNum(sumQty)} ${tr('pcs', 'sp')} · ${fmtNum(sumCtn)} ${tr('cartons', 'thùng')}</p>
+      <p><b>${list.length}</b> ${tr('records', 'chứng từ')} · ${sumQty} · ${fmtNum(sumCtn)} ${tr('cartons', 'thùng')}</p>
       <div class="list-actions">
         <${Btn} small icon="copy" onClick=${copyAll} disabled=${!list.length}>${tr('Copy stock rows', 'Sao chép dòng stock')}</${Btn}>
         <${Btn} small icon="download" onClick=${() => downloadStockRows(list, s.settings, label)} disabled=${!list.length}>${tr('Stock rows .xlsx', 'Dòng stock .xlsx')}</${Btn}>

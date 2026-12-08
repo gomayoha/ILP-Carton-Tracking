@@ -244,22 +244,33 @@ export function lineWeights(line) {
 export function totals(rec) {
   let qty = 0, cartons = 0, nw = 0, gw = 0, cbm = 0;
   const units = new Set();
+  const byUnit = {};
+  const addU = (u, q) => { byUnit[u] = round((byUnit[u] || 0) + num(q), 3); };
   for (const line of rec.lines || []) {
     const w = lineWeights(line);
     qty += num(line.qty); cartons += w.count; nw += w.nw; gw += w.gw; cbm += w.cbm;
-    units.add(line.unit || 'piece');
+    units.add(line.unit || 'piece'); addU(line.unit || 'piece', line.qty);
   }
   for (const s0 of rec.scans || []) {
     if (rec.type === 'handoff') continue;
     const s = scanWeights(s0);
-    qty += num(s.qty); cartons += 1; units.add(s.unit || 'piece');
+    qty += num(s.qty); cartons += 1; units.add(s.unit || 'piece'); addU(s.unit || 'piece', s.qty);
     nw += num(s.nw); gw += num(s.gw); cbm += (num(s.l) * num(s.w) * num(s.h)) / 1e6;
   }
   return {
     qty: round(qty, 3), cartons, nw: round(nw, 2), gw: round(gw, 2), cbm: round(cbm, 3),
-    unit: units.size === 1 ? [...units][0] : '', lines: (rec.lines || []).length, scanned: (rec.scans || []).length,
+    unit: units.size === 1 ? [...units][0] : '', byUnit, lines: (rec.lines || []).length, scanned: (rec.scans || []).length,
   };
 }
+
+// Quantities of different units are never added together: "100 kg + 200 pcs" (raw materials mix
+// kg, rolls and sheets). `byUnit` = { unit: qty } from totals(); several records can be merged first.
+export function qtyText(byUnit) {
+  const e = Object.entries(byUnit || {}).filter(([, q]) => num(q));
+  if (!e.length) return '0';
+  return e.map(([u, q]) => `${fmtNum(q, q % 1 ? 2 : 0)} ${unitLabel(u)}`).join(' + ');
+}
+export const mergeUnits = (list) => list.reduce((a, b) => { for (const [u, q] of Object.entries(b || {})) a[u] = round((a[u] || 0) + num(q), 3); return a; }, {});
 
 // ── Packing list rows (match the existing Idea L Pack packing list) ─────────
 
@@ -608,14 +619,16 @@ export function moveCarton(c, r, s) {
   if (r.type === 'putaway') { Object.assign(c, { wh: r.toWh, loc: normLoc(r.loc) }); return; }
   if (r.type !== 'transfer') return;
   if (r.issue) {
-    // Part of a unit to Production: the rest stays on its shelf, same QR. A whole unit moves to Production.
+    // Part of a unit to Production: the rest stays on its shelf, same QR. A whole unit given to Production
+    // is used up (out of stock) unless it comes back later as a leftover.
     if (q > 0 && q < num(c.qty)) { c.qty = round(num(c.qty) - q, 3); c.opened = true; return; }
-    Object.assign(c, { wh: r.toWh, loc: '' }); return;
+    Object.assign(c, { wh: r.toWh, loc: '', used: { date: r.date, req: r.reqNo || '', recId: r.id } }); return;
   }
   if (r.ret) {
     // Leftovers back from Production. A unit that never left the shelf (only part was taken) gets the
-    // returned pieces added back; a unit that went to Production comes back with what is left in it.
-    if (c.wh === r.toWh) { c.qty = round(num(c.qty) + q, 3); return; }
+    // returned pieces added back; a unit given to Production comes back with what is left in it.
+    if (c.wh === r.toWh && !c.used) { c.qty = round(num(c.qty) + q, 3); return; }
+    delete c.used;
     Object.assign(c, { wh: r.toWh, loc: '' });
     if (s.qty !== '' && s.qty != null) { if (q < num(c.qty)) c.opened = true; c.qty = round(q, 3); }
     return;
@@ -625,7 +638,8 @@ export function moveCarton(c, r, s) {
 
 const recOrder = (a, b) => (a.date || '').localeCompare(b.date || '') || (a.createdAt || 0) - (b.createdAt || 0);
 
-export function currentStock(records) {
+// withUsed: also list raw-material units given in full to Production (flag `used`), e.g. to scan them back.
+export function currentStock(records, { withUsed = false } = {}) {
   const live = [...records].filter((r) => r.status !== 'void' && !r.deleted).sort(recOrder);
   const now = new Map();
   for (const r of live) {
@@ -640,7 +654,7 @@ export function currentStock(records) {
       else if (r.type === 'putaway' || (r.type === 'transfer' && c.wh === r.toWh)) c.date = r.date;
     }
   }
-  return [...now.values()];
+  return withUsed ? [...now.values()] : [...now.values()].filter((c) => !c.used);
 }
 
 // Natural order for locations: A.1.2 < A.1.10 < A.2.1 < B.1.1; cartons without a location last.
@@ -740,6 +754,15 @@ export function openingChecks(lines, maxCartons = 3000) {
   };
 }
 
+// Shelves of an opening-stock upload that already hold cartons in the system (sheet uploaded twice?).
+// `stock` = currentStock without this record. → [{ loc, cartons }]
+export function shelvesAlreadyStocked(stock, wh, lines) {
+  const want = new Set((lines || []).map((l) => normLoc(l.location)).filter(Boolean));
+  const by = new Map();
+  for (const c of stock) if (c.wh === wh && c.loc && want.has(c.loc)) by.set(c.loc, (by.get(c.loc) || 0) + 1);
+  return [...by].map(([loc, cartons]) => ({ loc, cartons })).sort((a, b) => locCompare(a.loc, b.loc));
+}
+
 // ── Standard stock data (one format for every warehouse) ────────────────────
 // Ms Ly's file "QR project detail data.xlsx": the same columns for input (sheet "QR in") and
 // export (sheet "Stock data"), one row per carton; "Barcode number" = the carton ID in the QR.
@@ -774,6 +797,8 @@ export function cartonLedger(records, { whName = (c) => c } = {}) {
       if (moveCarton(c, r, s) === 'gone') c.shipped = { date: r.shipDate || r.date, invoice: r.docNo, customer: r.customer || '', po: (r.scanPo || {})[c.code] || '' };
     }
   }
+  // Raw materials used up at Production: out of stock, "Shipping Docs" = the request number (GR).
+  for (const c of all.values()) if (c.used && !c.shipped) { c.shipped = { date: c.used.date, invoice: c.used.req, customer: 'Production', po: '' }; delete c.used; }
   return [...all.values()];
 }
 

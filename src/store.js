@@ -345,6 +345,12 @@ export function cartonLocation(cid) {
   if (!found || !found.carton) return null;
   const moves = cartonMovements(cid);
   const last = moves[moves.length - 1];
+  // Raw materials to / from Production: where the unit really is (part taken = still on its shelf;
+  // given in full = used at Production until scanned back).
+  if (last && last.type === 'transfer' && (last.issue || last.ret)) {
+    const now = currentStock([...state.records.values()], { withUsed: true }).find((x) => x.cid === cid);
+    if (now) return { wh: now.wh, loc: now.loc, opened: !!now.opened, used: !!now.used, rec: last };
+  }
   if (last && last.type === 'shipment') {
     // Only part of the carton was taken: it is still in stock (opened), under the same QR.
     const s = (last.scans || []).find((x) => x.cid === cid);

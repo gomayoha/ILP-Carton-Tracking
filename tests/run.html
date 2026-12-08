@@ -15,7 +15,7 @@
 <p>Open this page from the local server (e.g. http://127.0.0.1:8765/tests/run.html). Every line should be green.</p>
 <div id="out"></div>
 <script type="module">
-  import { split, notation, packingRows, totals, movementBlocks, recordCartons, fmtWO, validate, handNotation, perCartonNotation, receiptState, hasReceipt, scanGroups, packingListLines, cartonPallet, excelDate, pickFromLines, pickProgress, currentStock, stockByLocation, rackOf, locLabel, cartonLedger, stockDataRows, STOCK_DATA_HEADER, textToLines, linesToTable, docNum, parseDims, docPO, pickSuggest, pickPlan, docSupplier, docNumber, qrInRows, STOCK_IN_HEADER, looseLines, closestCode, supplierStickerRows, supplierEmail, shelfCount, expandLocs, locParts, openingSort, openingChecks, recKind, moveCarton } from '../src/model.js';
+  import { split, notation, packingRows, totals, movementBlocks, recordCartons, fmtWO, validate, handNotation, perCartonNotation, receiptState, hasReceipt, scanGroups, packingListLines, cartonPallet, excelDate, pickFromLines, pickProgress, currentStock, stockByLocation, rackOf, locLabel, cartonLedger, stockDataRows, STOCK_DATA_HEADER, textToLines, linesToTable, docNum, parseDims, docPO, pickSuggest, pickPlan, docSupplier, docNumber, qrInRows, STOCK_IN_HEADER, looseLines, closestCode, supplierStickerRows, supplierEmail, shelfCount, expandLocs, locParts, openingSort, openingChecks, recKind, moveCarton, shelvesAlreadyStocked, qtyText, mergeUnits } from '../src/model.js';
   import { incrementDocNo, norm } from '../src/util.js';
   import { parseScan, cartonPayload, locationPayload } from '../src/qr.js';
   import { DEFAULT_SETTINGS } from '../src/store.js';
@@ -192,6 +192,7 @@
   const opC = openingChecks(opL);
   eq('opening: checks', [opC.lines, opC.cartons, opC.shelves, opC.noLoc, opC.noDate, opC.noPpc, opC.tooBig], [4, 8, 2, ['ILP2'], ['ILP2'], ['ILP3'], false]);
   eq('opening: too big for one record', openingChecks([{ code: 'X', qty: 3001, ppc: 1, location: 'A0101' }]).tooBig, true);
+  eq('opening: shelves already stocked (uploaded twice?)', shelvesAlreadyStocked([{ cid: 'a', wh: 'PACK', loc: 'A0101' }, { cid: 'b', wh: 'PACK', loc: 'A0101' }, { cid: 'c', wh: 'FR', loc: 'A0202' }, { cid: 'd', wh: 'PACK', loc: 'A0303' }], 'PACK', opL), [{ loc: 'A0101', cartons: 2 }]);
   eq('opening: no supplier needed', validate({ type: 'inbound', opening: true, docNo: 'OS1', date: '2026-12-30', toWh: 'PACK', lines: [{ code: 'ILP1', qty: 10, ppc: 10 }] }), []);
   eq('supplier receipt still needs a supplier', validate({ type: 'inbound', docNo: 'S1', date: '2026-12-30', toWh: 'PACK', lines: [{ code: 'ILP1', qty: 10, ppc: 10 }] }).length, 1);
   eq('opening is not a stock-report movement', movementBlocks({ type: 'inbound', opening: true, toWh: 'PACK', date: '2026-12-30', lines: [{ ln: 1, code: 'ILP1', qty: 10, ppc: 10 }] }, { warehouses: [] }).length, 0);
@@ -204,7 +205,10 @@
     const iss = { id: 'ISS00001', type: 'transfer', issue: true, reqNo: 'GR 05.2026', fromWh: 'PRINT', toWh: 'PRO', date: '2026-12-02', createdAt: 2, status: 'active',
       scans: [{ cid: 'RAWIN001-1-1', code: 'ROLL1', qty: 100, full: 100, unit: 'kg' }, { cid: 'RAWIN001-2-1', code: 'SHEET', qty: 200, full: 500, unit: 'piece' }] };
     const st1 = currentStock([rin, iss]); const g1 = (id) => st1.find((c) => c.cid === id);
-    eq('issue: whole roll goes to Production', [g1('RAWIN001-1-1').wh, g1('RAWIN001-1-1').qty], ['PRO', 100]);
+    eq('issue: a whole roll is used up at Production (out of stock)', g1('RAWIN001-1-1'), undefined);
+    const u1 = currentStock([rin, iss], { withUsed: true }).find((c) => c.cid === 'RAWIN001-1-1');
+    eq('issue: … but can still be found to scan it back', [u1.wh, u1.qty, u1.used.req], ['PRO', 100, 'GR 05.2026']);
+    eq('ledger: used-up roll shows as gone to Production with the GR number', (() => { const c = cartonLedger([rin, iss]).find((x) => x.cid === 'RAWIN001-1-1'); return [c.shipped.customer, c.shipped.invoice, c.shipped.date]; })(), ['Production', 'GR 05.2026', '2026-12-02']);
     eq('issue: part of a pack, the rest stays on its shelf (same QR)', [g1('RAWIN001-2-1').wh, g1('RAWIN001-2-1').loc, g1('RAWIN001-2-1').qty, g1('RAWIN001-2-1').opened], ['PRINT', 'A0102', 300, true]);
     const ret = { id: 'RET00001', type: 'transfer', ret: true, fromWh: 'PRO', toWh: 'PRINT', date: '2026-12-03', createdAt: 3, status: 'active',
       scans: [{ cid: 'RAWIN001-1-1', code: 'ROLL1', qty: 35, full: 100, unit: 'kg' }, { cid: 'RAWIN001-2-1', code: 'SHEET', qty: 50, full: 200, unit: 'piece' }] };
@@ -219,6 +223,11 @@
     eq('return: one in block', [mr.length, mr[0].direction, mr[0].rows.map((r) => [r[0], r[3]])], [1, 'in', [['ROLL1', 35], ['SHEET', 50]]]);
     eq('ledger follows the same rules', cartonLedger([rin, iss, ret]).filter((c) => c.code === 'ROLL1').map((c) => [c.wh, c.qty]), [['PRINT', 35]]);
     eq('kinds issue / return', [recKind(iss), recKind(ret)], ['issue', 'return']);
+    eq('mixed units are never added together', [qtyText(totals(iss).byUnit), totals(iss).unit], ['100 kg + 200 pcs', '']);
+    eq('mixed units over several records', qtyText(mergeUnits([totals(iss).byUnit, totals(ret).byUnit])), '135 kg + 250 pcs');
+    eq('stock by shelf counts only what is really there', stockByLocation(st2, 'PRINT').map((r) => [r.loc, r.code, r.qty]), [['A0102', 'SHEET', 500], ['A0102', 'SHEET', 350], ['', 'ROLL1', 35]]);
+    const iss2 = { ...iss, id: 'ISS00002', date: '2026-12-04', createdAt: 4, reqNo: 'GR 06.2026', scans: [{ cid: 'RAWIN001-1-1', code: 'ROLL1', qty: 35, full: 35, unit: 'kg' }] };
+    eq('a returned roll can be issued again', currentStock([rin, iss, ret, iss2]).some((c) => c.cid === 'RAWIN001-1-1'), false);
   }
   {
     const opRec = { id: 'OPEN0001', type: 'inbound', opening: true, toWh: 'PACK', date: '2026-12-30', status: 'active', lines: [{ ln: 1, code: 'ILP1', qty: 200, ppc: 100, location: 'A0303', stockInDate: '2026-04-01' }] };

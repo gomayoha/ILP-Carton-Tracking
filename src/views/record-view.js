@@ -2,12 +2,12 @@
 
 import { html, useState, useRef } from '../../vendor/preact-htm.js';
 import { tr } from '../i18n.js';
-import { useStore, getRecord, voidRecord, restoreRecord, deleteRecord, recordsUsingCartonsOf, markPrinted, toast, docNoTaken, confirmReceipt, clearReceipt } from '../store.js';
+import { useStore, getRecord, findCarton, voidRecord, restoreRecord, deleteRecord, recordsUsingCartonsOf, markPrinted, toast, docNoTaken, confirmReceipt, clearReceipt } from '../store.js';
 import { Icon, Btn, Chip, PageHead, Confirm, Empty, Modal, Field, Input } from '../components.js';
 import { CountResult } from './record-form.js';
-import { typeName, totals, recordCartons, scanGroups, notation, unitLabel, fmtWO, packingRows, movementBlocks, warehouse, hasReceipt, receiptState, expectedCartonIds, pickProgress, supplierStickerRows, supplierEmail } from '../model.js';
+import { typeName, totals, recordCartons, scanGroups, notation, unitLabel, fmtWO, packingRows, movementBlocks, warehouse, hasReceipt, receiptState, expectedCartonIds, pickProgress, supplierStickerRows, supplierEmail, currentStock, qtyText } from '../model.js';
 import { fmtDate, fmtDateTime, fmtNum, fmtDec, num, toTSV, copyText, go } from '../util.js';
-import { printLabels, printSlip, printPackingList, printPickList, pickListData, labelHTML, printSupplierPack } from '../print.js';
+import { printChangedLabels, printLabels, printSlip, printPackingList, printPickList, pickListData, labelHTML, printSupplierPack } from '../print.js';
 import { parseScan } from '../qr.js';
 import { Scanner, feedback } from './scanner.js';
 import { downloadQrIn, downloadPackingList, downloadStockRows, downloadLabelList, downloadPickList } from '../excel.js';
@@ -131,6 +131,15 @@ export function RecordView({ id }) {
     shipment: tr('Shipment · packing list', 'Xuất hàng · packing list'),
   }[rec.type];
   const isOpen = !!rec.opening;
+  // Raw materials: units whose quantity changed (part given out, or back with what is left) need a new
+  // sticker with the same QR. Units used up at Production need none.
+  const changed = (rec.issue || rec.ret) && rec.status !== 'void' ? (() => {
+    const stock = currentStock([...s.records.values()]);
+    return (rec.scans || []).filter((x) => rec.ret || (num(x.full) && num(x.qty) < num(x.full))).map((x) => {
+      const f = findCarton(x.cid); const now = stock.find((c) => c.cid === x.cid);
+      return f && f.carton && now ? { carton: { ...f.carton, qty: now.qty, isPartial: true, perCarton: '', location: now.loc }, rec: f.rec } : null;
+    }).filter(Boolean);
+  })() : [];
   const head2 = rec.count ? tr('Stock count', 'Kiểm kê') : rec.issue ? tr('Raw materials issued to Production', 'Xuất nguyên vật liệu cho sản xuất') : rec.ret ? tr('Raw materials returned from Production', 'Nguyên vật liệu trả về từ sản xuất') : isOpen ? tr('Opening stock (existing stock labelled)', 'Tồn đầu kỳ (dán nhãn hàng tồn)') : head;
 
   return html`
@@ -148,6 +157,8 @@ export function RecordView({ id }) {
     ${voided && html`<div class="banner bad"><${Icon} name="ban" /><div><b>${tr('Voided', 'Đã hủy')}</b> ${rec.voidedAt ? fmtDateTime(rec.voidedAt) : ''} — ${rec.voidReason}. ${tr('Its labels will show as voided when scanned.', 'Nhãn của chứng từ này sẽ báo đã hủy khi quét.')}</div></div>`}
 
     <div class="toolbar">
+      ${changed.length > 0 && html`<${Btn} kind="primary" icon="printer" onClick=${() => printChangedLabels(changed, s.device)}>${tr(`Print new stickers (${changed.length}, quantity changed)`, `In lại nhãn (${changed.length}, số lượng đã đổi)`)}</${Btn}>`}
+      ${rec.ret && !voided && html`<a class="btn secondary" href="#/new/putaway"><${Icon} name="shelf" /><span>${tr('Put them on a shelf', 'Xếp lên kệ')}</span></a>`}
       ${isOpen && !voided && html`<a class="btn primary" href="#/new/count"><${Icon} name="scan" /><span>${tr('Check a shelf (stock count)', 'Kiểm tra kệ (kiểm kê)')}</span></a>`}
       ${rc && !voided && !isOpen && html`<${Btn} kind=${rc.status === 'received' ? '' : 'primary'} icon="scan" onClick=${() => setConfirm('receipt')}>${rc.status === 'received' ? tr('Recount / edit receipt', 'Đếm lại / sửa xác nhận') : tr('Confirm receipt (warehouse)', 'Xác nhận nhận hàng (kho)')}</${Btn}>`}
       ${isIn && !isOpen && cartons.length > 0 && !voided && html`<${Btn} kind=${rc && rc.status === 'received' ? '' : 'primary'} icon="upload" onClick=${() => setConfirm('supplier')}>${tr('Stickers for the supplier', 'Nhãn gửi nhà cung cấp')}</${Btn}>`}
@@ -172,7 +183,7 @@ export function RecordView({ id }) {
       <b>${tr('Pick list', 'Danh sách lấy hàng')}${rec.pickFile ? ' · ' + rec.pickFile : ''}:</b> ${pp.cartons > 0 ? `${pp.gotCartons} / ${pp.cartons} ${tr('cartons', 'thùng')} · ` : `${pp.gotCartons} ${tr('cartons', 'thùng')} · `}${fmtNum(pp.gotQty)} / ${fmtNum(pp.qty)} ${tr('pcs', 'cái')} —
       ${pp.complete ? tr('complete.', 'đã đủ.') : [...pp.rows.filter((r) => r.status !== 'done').map((r) => `${r.code}: ${fmtNum(r.gotQty)} / ${fmtNum(r.qty)}`), ...pp.extra.map((r) => `${r.code}: ${tr('not on the list', 'không có trong DS')}`)].join(' · ')}</div></div>`; })()}
     <div class="kpi-strip">
-      <div><small>${tr('Total quantity', 'Tổng số lượng')}</small><b>${fmtNum(t.qty, t.qty % 1 ? 2 : 0)}</b><span>${t.unit ? unitLabel(t.unit) : ''}</span></div>
+      <div><small>${tr('Total quantity', 'Tổng số lượng')}</small>${t.unit ? html`<b>${fmtNum(t.qty, t.qty % 1 ? 2 : 0)}</b><span>${unitLabel(t.unit)}</span>` : html`<b class="text">${qtyText(t.byUnit)}</b><span></span>`}</div>
       <div><small>${tr('Cartons', 'Số thùng')}</small><b>${t.cartons}</b><span>${groups.length ? `${t.scanned} ${tr('scanned', 'đã quét')}` : `${cartons.length} ${tr('labels', 'nhãn')}`}</span></div>
       ${isShip || isIn ? html`
         <div><small>${tr('Net weight', 'TL tịnh')}</small><b>${fmtNum(t.nw, 2)}</b><span>kg</span></div>

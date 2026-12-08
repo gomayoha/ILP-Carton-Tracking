@@ -30,9 +30,10 @@ export function CartonResult({ cid, compact }) {
   }
   const { carton: c0, rec } = found;
   // An opened carton (pieces taken on a shipment) keeps its QR; show and reprint what is left in it.
-  const now = currentStock([...s.records.values()]).find((x) => x.cid === cid);
+  const now = currentStock([...s.records.values()], { withUsed: true }).find((x) => x.cid === cid);
   const opened = !!(now && now.opened);
-  const c = opened ? { ...c0, qty: now.qty, isPartial: true, perCarton: '' } : c0;
+  // The sticker shows where the carton is now (a unit back from Production has no shelf until put away).
+  const c = opened ? { ...c0, qty: now.qty, isPartial: true, perCarton: '', location: now.loc } : now ? { ...c0, location: now.loc } : c0;
   const moves = cartonMovements(cid);
   const loc = cartonLocation(cid);
   const wh = (code) => { const w = warehouse(s.settings, code); return tr(w.name, w.vi); };
@@ -41,6 +42,8 @@ export function CartonResult({ cid, compact }) {
     ? html`<${Chip} kind="bad" icon="ban">${tr('Record voided', 'Chứng từ đã hủy')}</${Chip}>`
     : loc?.shipped
       ? html`<${Chip} kind="info" icon="truck">${tr('Shipped', 'Đã xuất')} · ${loc.rec.docNo}</${Chip}>`
+      : now?.used
+      ? html`<${Chip} kind="info" icon="swap">${tr('Given to Production', 'Đã giao sản xuất')}${now.used.req ? ' · ' + now.used.req : ''}</${Chip}>`
       : html`<${Chip} kind="good" icon="check">${tr('In', 'Tại')} ${wh(loc?.wh)}${loc?.loc ? ' · ' + loc.loc : ''}${loc?.opened ? ' · ' + tr('opened', 'đã mở') : ''}</${Chip}>`;
 
   return html`<div class=${'card result ' + (voided ? 'void' : '')}>
@@ -61,7 +64,7 @@ export function CartonResult({ cid, compact }) {
       ${rec.type === 'shipment' && html`<div><dt>${tr('Customer', 'Khách hàng')}</dt><dd>${rec.customer}</dd></div>`}
       ${rec.type === 'inbound' && html`<div><dt>${tr('Supplier', 'Nhà cung cấp')}</dt><dd>${rec.supplier}</dd></div>`}
       ${c.pallet && html`<div><dt>Pallet</dt><dd>${c.pallet}</dd></div>`}
-      ${now ? html`<div><dt>${tr('Location now', 'Vị trí hiện tại')}</dt><dd>${now.loc || html`<span class="muted">${tr('no shelf yet: put it away', 'chưa có kệ: hãy xếp kệ')}</span>`}</dd></div>`
+      ${now && !now.used ? html`<div><dt>${tr('Location now', 'Vị trí hiện tại')}</dt><dd>${now.loc || html`<span class="muted">${tr('no shelf yet: put it away', 'chưa có kệ: hãy xếp kệ')}</span>`}</dd></div>`
         : c.location && html`<div><dt>${tr('Location', 'Vị trí')}</dt><dd>${c.location}</dd></div>`}
       ${c.entity && html`<div><dt>${tr('Entity', 'Công ty')}</dt><dd>${c.entity}</dd></div>`}
       ${(rec.type === 'shipment' || rec.type === 'inbound') && (num(c.nw) > 0 || num(c.gw) > 0) ? html`<div><dt>N.W / G.W</dt><dd>${fmtDec(c.nw, 2)} / ${fmtDec(c.gw, 2)} kg</dd></div>` : ''}

@@ -4,7 +4,7 @@ import { html, useState, useEffect, useRef } from '../../vendor/preact-htm.js';
 import { tr } from '../i18n.js';
 import { useStore, getRecord, newRecord, saveRecord, docNoTaken, nextDocNo, findCarton, cartonLocation, toast, state, PRACTICE } from '../store.js';
 import { Icon, Btn, Field, Input, NumInput, Select, ItemPicker, WhSelect, PageHead, Modal, Chip } from '../components.js';
-import { UNITS, FSC, perCartonNotation, handNotation, split, notation, totals, validate, typeName, scanGroups, unitLabel, recordCartons, pickFromLines, pickProgress, pickSuggest, currentStock, locLabel, closestCode, shelfCount, openingSort, openingChecks, OPENING_SUPPLIER } from '../model.js';
+import { UNITS, FSC, perCartonNotation, handNotation, split, notation, totals, validate, typeName, scanGroups, unitLabel, recordCartons, pickFromLines, pickProgress, pickSuggest, currentStock, locLabel, closestCode, shelfCount, qtyText, openingSort, openingChecks, shelvesAlreadyStocked, OPENING_SUPPLIER } from '../model.js';
 import { num, round, fmtNum, fmtDec, newId, today, clean, go, normLoc } from '../util.js';
 import { parseScan } from '../qr.js';
 import { Scanner, feedback } from './scanner.js';
@@ -133,11 +133,11 @@ function ScanModal({ recRef, setRec, onClose }) {
     const it = state.items.get(c.code) || {};
     const pick = (k) => (num(c[k]) > 0 ? num(c[k]) : num(it[k]) > 0 ? num(it[k]) : '');
     // A carton opened before holds less than its label says: start from what is in it now.
-    const now = currentStock([...state.records.values()]).find((x) => x.cid === c.id);
+    const now = currentStock([...state.records.values()], { withUsed: !!cur.ret }).find((x) => x.cid === c.id);
     const inside = now ? num(now.qty) : num(c.qty);
     // Return from Production: a unit that never left the shelf (only part was taken) gets pieces added back,
     // at most what was taken from it; a unit at Production comes back with what is left (at most what it had).
-    const onShelf = !!(cur.ret && now && now.wh === cur.toWh);
+    const onShelf = !!(cur.ret && now && now.wh === cur.toWh && !now.used);
     const room = onShelf ? Math.max(0, round(num(c.qty) - inside, 3)) : inside;
     const next = { ...cur, scans: [...(cur.scans || []), { cid: c.id, code: c.code, ref: c.ref || '', desc: c.desc || '', qty: onShelf ? 0 : inside, full: room, ...(onShelf ? { onShelf: true } : {}), unit: c.unit, from: f.rec.id,
       nw: c.isPartial ? '' : pick('nw'), gw: c.isPartial ? '' : pick('gw'), l: pick('l'), w: pick('w'), h: pick('h'), wo: c.wo || '', fsc: c.fsc || '' }] };
@@ -301,13 +301,16 @@ function ImportPackingList({ rec, setRec }) {
 
 // ── Opening stock: what to fix before printing ──────────────────────────────
 function OpeningPanel({ rec, setRec }) {
+  const st = useStore();
   const c = openingChecks(rec.lines);
+  const dup = shelvesAlreadyStocked(currentStock([...st.records.values()].filter((r) => r.id !== rec.id)), rec.toWh, rec.lines);
   const sorted = rec.lines.every((l, i) => l === openingSort(rec.lines)[i]);
   const list = (a) => a.slice(0, 12).join(', ') + (a.length > 12 ? ` … (+${a.length - 12})` : '');
   const issues = [
     c.noLoc.length && tr(`No shelf (Location) for ${list(c.noLoc)}: these stickers print last and the cartons have no shelf until put away.`, `Chưa có vị trí cho ${list(c.noLoc)}: nhãn in sau cùng và thùng chưa có kệ cho đến khi xếp kệ.`),
     c.noDate.length && tr(`No stock-in date for ${list(c.noDate)}: FIFO will treat them as received on ${rec.date}. Add the original date if you know it.`, `Chưa có ngày nhập kho cho ${list(c.noDate)}: FIFO sẽ xem như nhập ngày ${rec.date}. Thêm ngày gốc nếu biết.`),
     c.noPpc.length && tr(`No pcs per carton for ${list(c.noPpc)}: enter it below, or no stickers print for them.`, `Chưa có SL/thùng cho ${list(c.noPpc)}: nhập bên dưới, nếu không sẽ không in nhãn.`),
+    dup.length && tr(`Already in the system: ${list(dup.map((d) => `${d.loc} (${d.cartons} ctn)`))}. If this sheet was uploaded before, do not save it again (the stock would count twice). If those cartons are really there too, go on.`, `Đã có trong hệ thống: ${list(dup.map((d) => `${d.loc} (${d.cartons} thùng)`))}. Nếu file này đã tải lên trước đó, đừng lưu lại (tồn kho sẽ bị tính hai lần). Nếu các thùng đó thật sự cũng ở đó, tiếp tục.`),
     c.tooBig && tr(`${fmtNum(c.cartons)} cartons is too many for one record (limit about 3,000). Split the sheet: one upload per rack.`, `${fmtNum(c.cartons)} thùng là quá nhiều cho một phiếu (tối đa khoảng 3.000). Chia file: mỗi dãy kệ tải một lần.`),
   ].filter(Boolean);
   return html`<div class=${'card count-panel opening-panel'}>
@@ -556,7 +559,8 @@ export function RecordForm({ type: typeProp, editId, copyFrom }) {
 
     <div class="form-bar">
       <div class="form-totals">
-        <div><b>${fmtNum(t.qty, t.qty % 1 ? 2 : 0)}</b><small>${t.unit ? unitLabel(t.unit) : tr('total qty', 'tổng SL')}</small></div>
+        ${t.unit || !t.qty ? html`<div><b>${fmtNum(t.qty, t.qty % 1 ? 2 : 0)}</b><small>${t.unit ? unitLabel(t.unit) : tr('total qty', 'tổng SL')}</small></div>`
+          : html`<div><b>${qtyText(t.byUnit)}</b><small>${tr('total qty', 'tổng SL')}</small></div>`}
         <div><b>${t.cartons}</b><small>${tr('cartons', 'thùng')}</small></div>
         ${type === 'putaway' ? html`<div><b class="mono">${normLoc(rec.loc) || '—'}</b><small>${tr('location', 'vị trí')}</small></div>`
           : type === 'inbound' ? html`<div><b>${labels}</b><small>${tr('new labels', 'nhãn mới')}</small></div><div><b>${fmtDec(t.gw, 2)}</b><small>G.W kg</small></div>`

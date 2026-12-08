@@ -13,6 +13,7 @@ export const LABEL_PRESETS = {
   'thermal-100x50': { w: 100, h: 50, en: 'Thermal roll · 100 × 50 mm', vi: 'Cuộn nhiệt · 100 × 50 mm' },
   'thermal-100x100': { w: 100, h: 100, en: 'Thermal roll · 100 × 100 mm', vi: 'Cuộn nhiệt · 100 × 100 mm' },
   'thermal-100x150': { w: 100, h: 150, en: 'Thermal roll · 100 × 150 mm (4×6")', vi: 'Cuộn nhiệt · 100 × 150 mm (4×6")' },
+  'thermal-100x110': { w: 100, h: 110, en: 'Label roll · 100 × 110 mm (China)', vi: 'Cuộn nhãn · 100 × 110 mm (Trung Quốc)' },
   'thermal-75x50': { w: 75, h: 50, en: 'Thermal roll · 75 × 50 mm', vi: 'Cuộn nhiệt · 75 × 50 mm' },
   'a4-8': { w: 105, h: 74.25, s: 0.88, cols: 2, rows: 4, en: 'A4 sticker sheet · 8 per page (105 × 74 mm · France)', vi: 'Giấy decal A4 · 8 nhãn/trang (105 × 74 mm · Pháp)' },
   'a4-10': { w: 105, h: 57, cols: 2, rows: 5, top: 6, en: 'A4 sticker sheet · 10 per page (105 × 57 mm)', vi: 'Giấy decal A4 · 10 nhãn/trang (105 × 57 mm)' },
@@ -54,7 +55,9 @@ export function labelHTML(carton, rec, preset, opts = {}) {
   const logo = opts.showLogo !== false ? `<img class="lb-logo" src="${LOGO}" alt="">` : '<span class="lb-logo"></span>';
   const n = String(carton.n).padStart(String(carton.of).length, '0');
   const row = (k, v, cls = '') => `<div class="lb-row ${cls}"><span class="lb-k">${k}</span><span class="lb-v">${esc(v)}</span></div>`;
-  const qtyOne = carton.isPartial ? String(carton.qty) : (carton.perCarton || String(carton.qty));
+  // Raw materials are in kg, rolls, sheets…: say the unit (pieces stay a plain number, as on the paper forms).
+  const unitTxt = carton.unit && carton.unit !== 'piece' ? ' ' + unitLabel(carton.unit) : '';
+  const qtyOne = (carton.isPartial ? String(carton.qty) : (carton.perCarton || String(carton.qty))) + unitTxt;
   const head = `<div class="lb-head">${logo}<b class="lb-title">${pack ? 'IDEA - L - PACK' : inbound ? 'IDEA - L - INBOUND' : 'IDEA - L - PRINT'}</b><div class="lb-ctn"><b>${n}<i>/${carton.of}</i></b></div></div>`;
   let rows, fsc, foot;
   if (pack) {
@@ -111,6 +114,22 @@ export function labelsPage(cartons, rec, preset, opts) {
     return { html: pages.join(''), pageCss: '@page { size: A4 portrait; margin: 0; }' };
   }
   return { html: labels.map((l) => `<div class="label-page">${l}</div>`).join(''), pageCss: `@page { size: ${p.w}mm ${p.h}mm; margin: 0; }` };
+}
+
+// Stickers whose quantity changed (raw materials to / from Production): each unit keeps its QR and the
+// layout of its own record; one print job for all of them. items = [{ carton, rec }].
+export function printChangedLabels(items, device) {
+  if (!items.length) return;
+  const preset = device.labelPreset;
+  const p = LABEL_PRESETS[preset] || LABEL_PRESETS['thermal-100x70'];
+  const opts = { qrMode: device.qrMode, showLogo: device.showLogo };
+  const labels = items.map(({ carton, rec }) => labelHTML(carton, rec, preset, opts));
+  if (p.cols) {
+    const per = p.cols * p.rows; const pages = [];
+    for (let i = 0; i < labels.length; i += per) pages.push(`<div class="sheet" style="--cols:${p.cols};--rows:${p.rows};--lw:${p.w}mm;--lh:${p.h}mm;padding-top:${p.top || 0}mm">${labels.slice(i, i + per).join('')}</div>`);
+    return printDoc(pages.join(''), '@page { size: A4 portrait; margin: 0; }');
+  }
+  return printDoc(labels.map((l) => `<div class="label-page">${l}</div>`).join(''), `@page { size: ${p.w}mm ${p.h}mm; margin: 0; }`);
 }
 
 // ── Handoff slip / transfer note ────────────────────────────────────────────
