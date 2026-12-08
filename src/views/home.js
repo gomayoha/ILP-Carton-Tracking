@@ -2,7 +2,7 @@ import { html } from '../../vendor/preact-htm.js';
 import { tr } from '../i18n.js';
 import { useStore, recordsList, saveRecord, saveItem, rowToItem, toast, PRACTICE } from '../store.js';
 import { Icon, Btn, Chip } from '../components.js';
-import { totals, typeShort, split } from '../model.js';
+import { totals, typeShort, split, recKind } from '../model.js';
 import { today, addDays, fmtDate, fmtNum } from '../util.js';
 import { SAMPLE_ITEMS, sampleRecords } from '../sample.js';
 
@@ -19,7 +19,7 @@ export function RecordRow({ r }) {
     <span class=${'rec-ico t-' + r.type}><${Icon} name=${icon} /></span>
     <span class="rec-main">
       <b>${r.docNo || '—'}</b>
-      <small>${typeShort(r.count ? 'count' : r.type)} · ${fmtDate(r.date)}${r.customer ? ' · ' + r.customer : ''}${r.type === 'inbound' ? ` · ${r.supplier || ''} → ${r.toWh}` : r.type !== 'shipment' && r.fromWh ? ` · ${r.fromWh} → ${r.toWh}` : ''}</small>
+      <small>${typeShort(recKind(r))} · ${fmtDate(r.date)}${r.customer ? ' · ' + r.customer : ''}${r.type === 'inbound' ? ` · ${r.supplier || ''} → ${r.toWh}` : r.type !== 'shipment' && r.fromWh ? ` · ${r.fromWh} → ${r.toWh}` : ''}</small>
     </span>
     <span class="rec-nums">
       <b>${fmtNum(t.qty)}</b><small>${t.cartons} ${tr('ctns', 'thùng')}</small>

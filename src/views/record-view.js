@@ -130,16 +130,17 @@ export function RecordView({ id }) {
     transfer: tr('Warehouse transfer', 'Phiếu chuyển kho'),
     shipment: tr('Shipment · packing list', 'Xuất hàng · packing list'),
   }[rec.type];
-  const head2 = rec.count ? tr('Stock count', 'Kiểm kê') : head;
+  const isOpen = !!rec.opening;
+  const head2 = rec.count ? tr('Stock count', 'Kiểm kê') : isOpen ? tr('Opening stock (existing stock labelled)', 'Tồn đầu kỳ (dán nhãn hàng tồn)') : head;
 
   return html`
     <${PageHead} back="#/records" eyebrow=${head2} title=${html`<span class="mono-title">${rec.docNo}</span>`}
-      sub=${html`${fmtDate(rec.date)} · ${isShip ? html`${rec.customer}${rec.shipTo ? ' → ' + rec.shipTo : ''}` : isIn ? html`${rec.supplier} → ${wh(rec.toWh)}` : isPut ? html`${wh(rec.toWh)} · ${tr('location', 'vị trí')} <b class="mono">${rec.loc}</b>` : html`${wh(rec.fromWh)} → ${wh(rec.toWh)}`}`}
+      sub=${html`${fmtDate(rec.date)} · ${isShip ? html`${rec.customer}${rec.shipTo ? ' → ' + rec.shipTo : ''}` : isOpen ? wh(rec.toWh) : isIn ? html`${rec.supplier} → ${wh(rec.toWh)}` : isPut ? html`${wh(rec.toWh)} · ${tr('location', 'vị trí')} <b class="mono">${rec.loc}</b>` : html`${wh(rec.fromWh)} → ${wh(rec.toWh)}`}`}
       actions=${html`
         ${voided ? html`<${Chip} kind="bad" icon="ban">${tr('Voided', 'Đã hủy')}</${Chip}>` : html`<${Chip} kind="good" icon="check">${tr('Active', 'Hiệu lực')}</${Chip}>`}
         ${rc && !voided && (rc.status === 'received'
-          ? html`<${Chip} kind=${rc.missing ? 'warn' : 'good'} icon="check">${rc.missing ? tr(`Received · ${rc.missing} missing`, `Đã nhận · thiếu ${rc.missing}`) : tr('Received', 'Đã nhận')}</${Chip}>`
-          : html`<${Chip} kind="info" icon="inbox">${tr('Awaiting warehouse receipt', 'Chờ kho xác nhận')}</${Chip}>`)}
+          ? html`<${Chip} kind=${rc.missing ? 'warn' : 'good'} icon="check">${isOpen ? (rc.missing ? tr(`Stickers checked · ${rc.missing} not found`, `Đã kiểm nhãn · ${rc.missing} không thấy`) : tr('Stickers checked', 'Đã kiểm nhãn')) : rc.missing ? tr(`Received · ${rc.missing} missing`, `Đã nhận · thiếu ${rc.missing}`) : tr('Received', 'Đã nhận')}</${Chip}>`
+          : isOpen ? '' : html`<${Chip} kind="info" icon="inbox">${tr('Awaiting warehouse receipt', 'Chờ kho xác nhận')}</${Chip}>`)}
         ${dupe && html`<${Chip} kind="warn" icon="alert">${tr('Duplicate number', 'Trùng số')}</${Chip}>`}`} />
 
     ${rc && rc.status === 'received' && html`<div class=${'banner ' + (rc.missing ? 'warn' : 'info')}><${Icon} name="check" /><div>${tr('Received by', 'Người nhận')} <b>${rc.by}</b> · ${fmtDateTime(rc.at)} — ${rc.counted} / ${rc.expected} ${tr('cartons counted', 'thùng đã đếm')}${rc.missing ? '. ' + tr('Missing cartons need a follow-up with production.', 'Thùng thiếu cần làm rõ với bộ phận sản xuất.') : ''}${rec.receipt?.note ? ' · ' + rec.receipt.note : ''} <button class="link small" onClick=${() => { clearReceipt(rec.id); }}>${tr('Undo receipt', 'Hủy xác nhận')}</button></div></div>`}
@@ -147,19 +148,20 @@ export function RecordView({ id }) {
     ${voided && html`<div class="banner bad"><${Icon} name="ban" /><div><b>${tr('Voided', 'Đã hủy')}</b> ${rec.voidedAt ? fmtDateTime(rec.voidedAt) : ''} — ${rec.voidReason}. ${tr('Its labels will show as voided when scanned.', 'Nhãn của chứng từ này sẽ báo đã hủy khi quét.')}</div></div>`}
 
     <div class="toolbar">
-      ${rc && !voided && html`<${Btn} kind=${rc.status === 'received' ? '' : 'primary'} icon="scan" onClick=${() => setConfirm('receipt')}>${rc.status === 'received' ? tr('Recount / edit receipt', 'Đếm lại / sửa xác nhận') : tr('Confirm receipt (warehouse)', 'Xác nhận nhận hàng (kho)')}</${Btn}>`}
-      ${isIn && cartons.length > 0 && !voided && html`<${Btn} kind=${rc && rc.status === 'received' ? '' : 'primary'} icon="upload" onClick=${() => setConfirm('supplier')}>${tr('Stickers for the supplier', 'Nhãn gửi nhà cung cấp')}</${Btn}>`}
+      ${isOpen && !voided && html`<a class="btn primary" href="#/new/count"><${Icon} name="scan" /><span>${tr('Check a shelf (stock count)', 'Kiểm tra kệ (kiểm kê)')}</span></a>`}
+      ${rc && !voided && !isOpen && html`<${Btn} kind=${rc.status === 'received' ? '' : 'primary'} icon="scan" onClick=${() => setConfirm('receipt')}>${rc.status === 'received' ? tr('Recount / edit receipt', 'Đếm lại / sửa xác nhận') : tr('Confirm receipt (warehouse)', 'Xác nhận nhận hàng (kho)')}</${Btn}>`}
+      ${isIn && !isOpen && cartons.length > 0 && !voided && html`<${Btn} kind=${rc && rc.status === 'received' ? '' : 'primary'} icon="upload" onClick=${() => setConfirm('supplier')}>${tr('Stickers for the supplier', 'Nhãn gửi nhà cung cấp')}</${Btn}>`}
       ${cartons.length > 0 && html`<${Btn} kind="primary" icon="printer" onClick=${() => doPrintLabels(cartons)} disabled=${voided}>${tr('Print all labels', 'In tất cả nhãn')} (${cartons.length})</${Btn}>`}
       ${!isPut && html`<${Btn} icon="file" onClick=${doPrintDoc}>${isShip ? tr('Print packing list', 'In packing list') : tr('Print slip', 'In phiếu')}</${Btn}>`}
       ${isShip && (rec.pick || []).length > 0 && html`<${Btn} icon="printer" onClick=${() => printPickList(rec)}>${tr('Print pick list', 'In danh sách lấy hàng')}</${Btn}>
       <${Btn} icon="download" onClick=${() => downloadPickList(rec, pickListData(rec), wh(rec.fromWh))}>${tr('Pick list .xlsx', 'Danh sách lấy hàng .xlsx')}</${Btn}>`}
       ${isShip && html`<${Btn} icon="download" onClick=${() => downloadPackingList(rec)}>${tr('Packing list .xlsx', 'Packing list .xlsx')}</${Btn}>`}
       ${(isIn || rec.type === 'handoff') && html`<${Btn} icon="download" onClick=${() => downloadQrIn(rec, (warehouse(s.settings, rec.toWh) || {}).name)}>${tr('Received list (QR in) .xlsx', 'Danh sách nhận (QR in) .xlsx')}</${Btn}>`}
-      ${!isPut && html`<${Btn} icon="copy" onClick=${copyStock} disabled=${voided}>${tr('Copy rows for stock report', 'Sao chép dòng cho stock report')}</${Btn}>
+      ${!isPut && !isOpen && html`<${Btn} icon="copy" onClick=${copyStock} disabled=${voided}>${tr('Copy rows for stock report', 'Sao chép dòng cho stock report')}</${Btn}>
       <${Btn} icon="download" onClick=${() => downloadStockRows([rec], s.settings, rec.docNo)} disabled=${voided}>${tr('Stock rows .xlsx', 'Dòng stock .xlsx')}</${Btn}>`}
       <span class="toolbar-gap"></span>
       ${!voided && html`<a class="btn secondary" href=${'#/r/' + rec.id + '/edit'}><${Icon} name="edit" /><span>${tr('Edit', 'Sửa')}</span></a>`}
-      <a class="btn secondary" href=${'#/new/' + (rec.count ? 'count' : rec.type) + '?copy=' + rec.id}><${Icon} name="copy" /><span>${tr('Copy as new', 'Sao chép thành mới')}</span></a>
+      <a class="btn secondary" href=${'#/new/' + (rec.count ? 'count' : isOpen ? 'opening' : rec.type) + '?copy=' + rec.id}><${Icon} name="copy" /><span>${tr('Copy as new', 'Sao chép thành mới')}</span></a>
       ${voided
         ? html`<${Btn} icon="undo" onClick=${() => restoreRecord(rec.id)}>${tr('Restore', 'Khôi phục')}</${Btn}>`
         : html`<${Btn} kind="danger-ghost" icon="ban" onClick=${() => setConfirm('void')}>${tr('Void', 'Hủy phiếu')}</${Btn}>`}

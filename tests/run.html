@@ -15,7 +15,7 @@
 <p>Open this page from the local server (e.g. http://127.0.0.1:8765/tests/run.html). Every line should be green.</p>
 <div id="out"></div>
 <script type="module">
-  import { split, notation, packingRows, totals, movementBlocks, recordCartons, fmtWO, validate, handNotation, perCartonNotation, receiptState, hasReceipt, scanGroups, packingListLines, cartonPallet, excelDate, pickFromLines, pickProgress, currentStock, stockByLocation, rackOf, locLabel, cartonLedger, stockDataRows, STOCK_DATA_HEADER, textToLines, linesToTable, docNum, parseDims, docPO, pickSuggest, pickPlan, docSupplier, docNumber, qrInRows, STOCK_IN_HEADER, looseLines, closestCode, supplierStickerRows, supplierEmail, shelfCount, expandLocs, locParts } from '../src/model.js';
+  import { split, notation, packingRows, totals, movementBlocks, recordCartons, fmtWO, validate, handNotation, perCartonNotation, receiptState, hasReceipt, scanGroups, packingListLines, cartonPallet, excelDate, pickFromLines, pickProgress, currentStock, stockByLocation, rackOf, locLabel, cartonLedger, stockDataRows, STOCK_DATA_HEADER, textToLines, linesToTable, docNum, parseDims, docPO, pickSuggest, pickPlan, docSupplier, docNumber, qrInRows, STOCK_IN_HEADER, looseLines, closestCode, supplierStickerRows, supplierEmail, shelfCount, expandLocs, locParts, openingSort, openingChecks, recKind } from '../src/model.js';
   import { incrementDocNo, norm } from '../src/util.js';
   import { parseScan, cartonPayload, locationPayload } from '../src/qr.js';
   import { DEFAULT_SETTINGS } from '../src/store.js';
@@ -181,6 +181,26 @@
   eq('shelf list mixed, duplicates once', expandLocs('A0303, B.1.1; A0303\nC01'), ['A0303','B.1.1','C01']);
   eq('shelf range capped', expandLocs('A0101-A9999', 50).length, 50);
   eq('shelf parts', [locParts('A0302').text, locParts('A.1.2').text, locParts('C01')], ['Rack A · Position 03 · Level 02', 'Rack A · Level 1 · Position 2', null]);
+  // Opening stock (label existing stock once, 30 Dec 2026)
+  const opL = [
+    { ln: 1, code: 'ILP1', qty: 250, ppc: 100, location: 'A0201', stockInDate: '2026-03-02' },
+    { ln: 2, code: 'ILP2', qty: 40, ppc: 20, location: '', stockInDate: '' },
+    { ln: 3, code: 'ILP3', qty: 10, ppc: 0, location: 'A0101', stockInDate: '2026-01-05' },
+    { ln: 4, code: 'ILP4', qty: 300, ppc: 100, location: 'a0101', stockInDate: '2026-02-01' },
+  ];
+  eq('opening: lines sorted shelf by shelf, no shelf last, same shelf keeps sheet order', openingSort(opL).map((l) => l.ln), [3, 4, 1, 2]);
+  const opC = openingChecks(opL);
+  eq('opening: checks', [opC.lines, opC.cartons, opC.shelves, opC.noLoc, opC.noDate, opC.noPpc, opC.tooBig], [4, 8, 2, ['ILP2'], ['ILP2'], ['ILP3'], false]);
+  eq('opening: too big for one record', openingChecks([{ code: 'X', qty: 3001, ppc: 1, location: 'A0101' }]).tooBig, true);
+  eq('opening: no supplier needed', validate({ type: 'inbound', opening: true, docNo: 'OS1', date: '2026-12-30', toWh: 'PACK', lines: [{ code: 'ILP1', qty: 10, ppc: 10 }] }), []);
+  eq('supplier receipt still needs a supplier', validate({ type: 'inbound', docNo: 'S1', date: '2026-12-30', toWh: 'PACK', lines: [{ code: 'ILP1', qty: 10, ppc: 10 }] }).length, 1);
+  eq('opening is not a stock-report movement', movementBlocks({ type: 'inbound', opening: true, toWh: 'PACK', date: '2026-12-30', lines: [{ ln: 1, code: 'ILP1', qty: 10, ppc: 10 }] }, { warehouses: [] }).length, 0);
+  eq('record kinds', [recKind({ type: 'inbound', opening: true }), recKind({ type: 'putaway', count: true }), recKind({ type: 'shipment' })], ['opening', 'count', 'shipment']);
+  {
+    const opRec = { id: 'OPEN0001', type: 'inbound', opening: true, toWh: 'PACK', date: '2026-12-30', status: 'active', lines: [{ ln: 1, code: 'ILP1', qty: 200, ppc: 100, location: 'A0303', stockInDate: '2026-04-01' }] };
+    const st = currentStock([opRec]);
+    eq('opening stock: on its shelf, FIFO keeps the original stock-in date', [st.length, st[0].loc, st[0].inDate], [2, 'A0303', '2026-04-01']);
+  }
   eq('shelf label QR parses', parseScan(locationPayload('A.1.2')), { location: 'A.1.2' });
   eq('put away needs a location and cartons', validate({ ...put, loc: '', scans: [] }).length, 2);
   eq('valid put away passes', validate(put), []);

@@ -73,7 +73,7 @@ export function labelHTML(carton, rec, preset, opts = {}) {
     rows = [
       row('REFERENCE (MÃ):', [carton.code, carton.ref].filter(Boolean).join(' / '), 'ref'),
       inbound
-        ? `<div class="lb-row two"><span class="lb-k">DATE (NGÀY):</span><span class="lb-v d">${esc(fmtDate(rec.date))}</span><span class="lb-k w">PO:</span><span class="lb-v">${esc(carton.po || rec.extRef)}</span></div>`
+        ? `<div class="lb-row two"><span class="lb-k">DATE (NGÀY):</span><span class="lb-v d">${esc(fmtDate(carton.stockInDate || rec.date))}</span><span class="lb-k w">PO:</span><span class="lb-v">${esc(carton.po || rec.extRef)}</span></div>`
         : `<div class="lb-row two"><span class="lb-k">DATE (NGÀY):</span><span class="lb-v d">${esc(fmtDate(rec.date))}</span><span class="lb-k w">W/O:</span><span class="lb-v">${esc(wo)}</span></div>`,
       `<div class="lb-row big"><span class="lb-k">QUANTITY (SỐ LƯỢNG):</span><span class="lb-v">${esc(qtyOne)}${carton.isPartial ? ' <em>LẺ · PARTIAL</em>' : ''}</span></div>`,
       row('GROSS.W (KL TỔNG):', kg(carton.gw)),
@@ -86,7 +86,7 @@ export function labelHTML(carton, rec, preset, opts = {}) {
       // TOTAL / ODD QUANTITY are on the slip, not the sticker (Ms Ly, Nov 2026): each sticker shows only its own carton.
     ].join('');
     fsc = fscRow(carton.fsc, ['100% FSC', 'FSC Mix Credit', 'FSC Recycled', 'Non FSC']);
-    foot = `<span>${esc(carton.id)}</span><span>${esc(rec.docNo || '')} · ${esc(typeShortPrint(rec.type))}</span>`;
+    foot = `<span>${esc(carton.id)}</span><span>${esc(rec.docNo || '')} · ${esc(rec.opening ? 'OPENING STOCK' : typeShortPrint(rec.type))}</span>`;
   }
   return `<div class="label ${pack ? 'pack' : 'print'}" style="--lw:${p.w}mm;--lh:${p.h}mm;--s:${s}">
     ${head}

@@ -4,7 +4,7 @@ import { html, useState, useEffect, useRef } from '../../vendor/preact-htm.js';
 import { tr } from '../i18n.js';
 import { useStore, getRecord, newRecord, saveRecord, docNoTaken, nextDocNo, findCarton, cartonLocation, toast, state, PRACTICE } from '../store.js';
 import { Icon, Btn, Field, Input, NumInput, Select, ItemPicker, WhSelect, PageHead, Modal, Chip } from '../components.js';
-import { UNITS, FSC, perCartonNotation, handNotation, split, notation, totals, validate, typeName, scanGroups, unitLabel, recordCartons, pickFromLines, pickProgress, pickSuggest, currentStock, locLabel, closestCode, shelfCount } from '../model.js';
+import { UNITS, FSC, perCartonNotation, handNotation, split, notation, totals, validate, typeName, scanGroups, unitLabel, recordCartons, pickFromLines, pickProgress, pickSuggest, currentStock, locLabel, closestCode, shelfCount, openingSort, openingChecks, OPENING_SUPPLIER } from '../model.js';
 import { num, round, fmtNum, fmtDec, newId, today, clean, go, normLoc } from '../util.js';
 import { parseScan } from '../qr.js';
 import { Scanner, feedback } from './scanner.js';
@@ -73,7 +73,8 @@ function LineCard({ line, idx, type, onChange, onRemove, onDuplicate, showMore }
       <${Field} label=${tr('FSC', 'FSC')}><${Select} value=${line.fsc || ''} onChange=${(v) => set({ fsc: v })} options=${[{ value: '', label: tr('— not marked —', '— chưa đánh dấu —') }, ...FSC.map((f) => ({ value: f.code, label: f.label }))]} /></${Field}>
       ${isIn && html`<${Field} label=${tr('Pallet no.', 'Số pallet')} hint=${tr('e.g. 13 or 1-12', 'vd. 13 hoặc 1-12')}><${Input} value=${line.pallet || ''} onInput=${(v) => set({ pallet: v })} /></${Field}>
         <${Field} label=${tr('Cartons per pallet', 'Số thùng / pallet')}><${NumInput} value=${line.perPallet || ''} onInput=${(v) => set({ perPallet: v })} /></${Field}>
-        <${Field} label=${tr('Location', 'Vị trí')} hint=${tr('e.g. A01', 'vd. A01')}><${Input} value=${line.location || ''} onInput=${(v) => set({ location: v.toUpperCase() })} /></${Field}>`}
+        <${Field} label=${tr('Location', 'Vị trí')} hint=${tr('e.g. A0303 or A.1.2', 'vd. A0303 hoặc A.1.2')}><${Input} value=${line.location || ''} onInput=${(v) => set({ location: v.toUpperCase() })} /></${Field}>
+        <${Field} label=${tr('Stock-in date', 'Ngày nhập kho')} hint=${tr('First in, first out', 'Nhập trước, xuất trước')}><${Input} type="date" value=${line.stockInDate || ''} onInput=${(v) => set({ stockInDate: v })} /></${Field}>`}
       <${Field} label=${tr('Pcs per bundle', 'SL / bó')} hint=${tr('Optional: prints 4×25=100', 'Tùy chọn: in dạng 4×25=100')}><${NumInput} value=${line.bundle} onInput=${(v) => set({ bundle: v })} /></${Field}>
     </div>
     ${(isShip || isIn) && sp.partial > 0 && html`<div class="partial-box">
@@ -255,8 +256,8 @@ function ImportPackingList({ rec, setRec }) {
       if (fromList) res.warnings.push(tr(`Pcs per carton taken from the item list for ${fromList} line(s) — please check.`, `SL/thùng lấy từ danh mục mã hàng cho ${fromList} dòng — vui lòng kiểm tra.`));
       if (noPpc.length) res.warnings.push(tr(`No pcs per carton for ${noPpc.join(', ')}: enter it below to print carton stickers.`, `Chưa có SL/thùng cho ${noPpc.join(', ')}: nhập bên dưới để in nhãn thùng.`));
       if (res.lines.length) {
-        setRec((r) => ({ ...r, lines: [...keep, ...res.lines], nextLn: r.nextLn + res.lines.length,
-          supplier: r.supplier || res.supplier || '', date: res.date || r.date, docNo: r.docNo || res.docNo || '',
+        setRec((r) => ({ ...r, lines: r.opening ? openingSort([...keep, ...res.lines]) : [...keep, ...res.lines], nextLn: r.nextLn + res.lines.length,
+          supplier: r.opening ? OPENING_SUPPLIER : r.supplier || res.supplier || '', date: res.date || r.date, docNo: r.docNo || res.docNo || '',
           extRef: r.extRef || ([...new Set(res.lines.map((l) => l.po).filter(Boolean))].length === 1 ? res.lines[0].po : r.extRef) }));
       }
       const cartons = res.lines.reduce((a, l) => a + split(l.qty, l.ppc).count, 0);
@@ -267,15 +268,39 @@ function ImportPackingList({ rec, setRec }) {
     setBusy(false);
   };
   return html`<div class="card import-pl">
-    <div class="block-title"><h3>${tr('Supplier document', 'Chứng từ nhà cung cấp')}</h3></div>
-    <p class="muted small">${tr('PDF, Excel, a scanned PDF or a photo of the paper. The system reads the item codes, quantities, PO and supplier; pcs per carton come from the item list. A photo takes 10–30 seconds and must be checked line by line. Nothing leaves this device.', 'PDF, Excel, PDF scan hoặc ảnh chụp chứng từ. Hệ thống đọc mã hàng, số lượng, PO và nhà cung cấp; SL/thùng lấy từ danh mục mã hàng. Ảnh chụp mất 10–30 giây và cần kiểm tra từng dòng. Dữ liệu không rời khỏi thiết bị này.')}</p>
-    <label class=${'btn primary' + (busy ? ' disabled' : '')}><${Icon} name="upload" /><span>${busy ? (prog ? tr(`Reading the picture… ${Math.round(prog.f * 100)}%`, `Đang đọc ảnh… ${Math.round(prog.f * 100)}%`) : tr('Reading…', 'Đang đọc…')) : tr('Upload or photograph the packing list / delivery note', 'Tải lên hoặc chụp packing list / phiếu giao hàng')}</span>
+    <div class="block-title"><h3>${rec.opening ? tr('Stock-in sheet of this warehouse', 'File nhập kho của kho này') : tr('Supplier document', 'Chứng từ nhà cung cấp')}</h3></div>
+    ${rec.opening ? html`<p class="muted small">${tr('Use the stock-in template ("QR in"): one line per item per shelf, with Location, Pcs/carton, Quantity and the original stock-in date. A big warehouse: one upload per rack.', 'Dùng mẫu nhập kho ("QR in"): mỗi mã hàng trên mỗi kệ một dòng, có Vị trí, SL/thùng, Số lượng và ngày nhập kho gốc. Kho lớn: mỗi dãy kệ tải một lần.')}</p>` : html`<p class="muted small">${tr('PDF, Excel, a scanned PDF or a photo of the paper. The system reads the item codes, quantities, PO and supplier; pcs per carton come from the item list. A photo takes 10–30 seconds and must be checked line by line. Nothing leaves this device.', 'PDF, Excel, PDF scan hoặc ảnh chụp chứng từ. Hệ thống đọc mã hàng, số lượng, PO và nhà cung cấp; SL/thùng lấy từ danh mục mã hàng. Ảnh chụp mất 10–30 giây và cần kiểm tra từng dòng. Dữ liệu không rời khỏi thiết bị này.')}</p>`}
+    <label class=${'btn primary' + (busy ? ' disabled' : '')}><${Icon} name="upload" /><span>${busy ? (prog ? tr(`Reading the picture… ${Math.round(prog.f * 100)}%`, `Đang đọc ảnh… ${Math.round(prog.f * 100)}%`) : tr('Reading…', 'Đang đọc…')) : rec.opening ? tr('Upload the stock-in sheet', 'Tải file nhập kho') : tr('Upload or photograph the packing list / delivery note', 'Tải lên hoặc chụp packing list / phiếu giao hàng')}</span>
       <input type="file" accept="image/*,.pdf,.xlsx,.xls,.csv,application/pdf" hidden onChange=${onFile} disabled=${busy} /></label>
     <button class="link small tpl-link" onClick=${downloadStockInTemplate}>${tr('Download the blank stock-in template (same file for every warehouse)', 'Tải mẫu nhập kho trống (cùng một file cho mọi kho)')}</button>
     ${result && html`<div class=${'banner ' + (result.bad ? 'bad' : result.warnings.length ? 'warn' : 'info')}><${Icon} name=${result.bad ? 'alert' : 'check'} /><div>
       ${!result.bad && html`<b>${result.file}</b>: ${tr(`${result.lines} ${result.lines === 1 ? 'line' : 'lines'} read · total quantity ${fmtNum(result.qty)} · ${result.cartons} carton stickers.`, `đã đọc ${result.lines} dòng · tổng số lượng ${fmtNum(result.qty)} · ${result.cartons} nhãn thùng.`)}`}
       ${result.warnings.length > 0 && html`<ul>${result.warnings.map((w) => html`<li>${w}</li>`)}</ul>`}
       ${(result.noPpc || []).length > 0 && html`<div class="banner-actions"><${Btn} small onClick=${() => { const set = new Set(result.noPpc); setRec((r) => ({ ...r, lines: r.lines.map((l) => (set.has(l.code) && !num(l.ppc) ? { ...l, oneLabel: true, ppc: l.qty } : l)) })); setResult({ ...result, noPpc: [] }); }}>${tr('Raw materials: 1 sticker per line for these', 'Nguyên vật liệu: 1 nhãn cho mỗi dòng này')}</${Btn}></div>`}</div></div>`}
+  </div>`;
+}
+
+// ── Opening stock: what to fix before printing ──────────────────────────────
+function OpeningPanel({ rec, setRec }) {
+  const c = openingChecks(rec.lines);
+  const sorted = rec.lines.every((l, i) => l === openingSort(rec.lines)[i]);
+  const list = (a) => a.slice(0, 12).join(', ') + (a.length > 12 ? ` … (+${a.length - 12})` : '');
+  const issues = [
+    c.noLoc.length && tr(`No shelf (Location) for ${list(c.noLoc)}: these stickers print last and the cartons have no shelf until put away.`, `Chưa có vị trí cho ${list(c.noLoc)}: nhãn in sau cùng và thùng chưa có kệ cho đến khi xếp kệ.`),
+    c.noDate.length && tr(`No stock-in date for ${list(c.noDate)}: FIFO will treat them as received on ${rec.date}. Add the original date if you know it.`, `Chưa có ngày nhập kho cho ${list(c.noDate)}: FIFO sẽ xem như nhập ngày ${rec.date}. Thêm ngày gốc nếu biết.`),
+    c.noPpc.length && tr(`No pcs per carton for ${list(c.noPpc)}: enter it below, or no stickers print for them.`, `Chưa có SL/thùng cho ${list(c.noPpc)}: nhập bên dưới, nếu không sẽ không in nhãn.`),
+    c.tooBig && tr(`${fmtNum(c.cartons)} cartons is too many for one record (limit about 3,000). Split the sheet: one upload per rack.`, `${fmtNum(c.cartons)} thùng là quá nhiều cho một phiếu (tối đa khoảng 3.000). Chia file: mỗi dãy kệ tải một lần.`),
+  ].filter(Boolean);
+  return html`<div class=${'card count-panel opening-panel'}>
+    <div class="kpi-strip">
+      <div><small>${tr('Shelves', 'Kệ')}</small><b>${fmtNum(c.shelves)}</b><span>${tr('with stock', 'có hàng')}</span></div>
+      <div><small>${tr('Lines', 'Dòng')}</small><b>${fmtNum(c.lines)}</b><span>${tr('item × shelf', 'mã × kệ')}</span></div>
+      <div><small>${tr('Stickers', 'Nhãn')}</small><b>${fmtNum(c.cartons)}</b><span>${tr('one per carton', 'mỗi thùng một nhãn')}</span></div>
+    </div>
+    ${issues.length ? html`<div class="banner warn"><${Icon} name="alert" /><div><ul>${issues.map((t) => html`<li>${t}</li>`)}</ul></div></div>`
+      : html`<p class="good-text small"><${Icon} name="check" /> ${tr('Every line has a shelf, a stock-in date and pcs per carton. Ready to print.', 'Mọi dòng đều có kệ, ngày nhập kho và SL/thùng. Sẵn sàng in.')}</p>`}
+    ${!sorted && html`<p class="small"><${Btn} small icon="shelf" onClick=${() => setRec((r) => ({ ...r, lines: openingSort(r.lines) }))}>${tr('Sort by shelf', 'Sắp xếp theo kệ')}</${Btn}> <span class="muted">${tr('so the stickers print shelf by shelf', 'để nhãn in theo từng kệ')}</span></p>`}
+    <p class="muted small">${tr('After sticking: Stock → "Count a shelf". Scan the shelf, then every carton; the app shows any carton missing or on the wrong shelf.', 'Sau khi dán: Tồn kho → "Kiểm kê kệ". Quét kệ, rồi từng thùng; ứng dụng báo thùng thiếu hoặc sai kệ.')}</p>
   </div>`;
 }
 
@@ -348,14 +373,17 @@ export function RecordForm({ type: typeProp, editId, copyFrom }) {
     }
     // "count" = a stock count: a put-away record with count: true (see shelfCount in model.js).
     const isCount = typeProp === 'count';
-    const realType = isCount ? 'putaway' : typeProp;
+    // "opening" = label existing stock once: a supplier receipt with opening: true (see openingChecks).
+    const isOpening = typeProp === 'opening';
+    const realType = isCount ? 'putaway' : isOpening ? 'inbound' : typeProp;
     try {
       const d = JSON.parse(localStorage.getItem(draftKey(typeProp)) || 'null');
-      if (d && d.type === realType && !!d.count === isCount && ((d.lines || []).length || (d.scans || []).length)) { setTimeout(() => setRestored(true)); return { ...d, docNo: docNoTaken(realType, d.docNo) ? nextDocNo(realType) : d.docNo }; }
+      if (d && d.type === realType && !!d.count === isCount && !!d.opening === isOpening && ((d.lines || []).length || (d.scans || []).length)) { setTimeout(() => setRestored(true)); return { ...d, docNo: docNoTaken(realType, d.docNo) ? nextDocNo(realType) : d.docNo }; }
     } catch {}
     const r = newRecord(realType);
     if (isCount) r.count = true;
-    r.lines = typeProp === 'transfer' || typeProp === 'inbound' || typeProp === 'putaway' ? [] : [blankLine(1)];
+    if (isOpening) Object.assign(r, { opening: true, supplier: OPENING_SUPPLIER });
+    r.lines = typeProp === 'transfer' || realType === 'inbound' || typeProp === 'putaway' ? [] : [blankLine(1)];
     r.nextLn = r.lines.length ? 2 : 1;
     return r;
   });
@@ -365,7 +393,8 @@ export function RecordForm({ type: typeProp, editId, copyFrom }) {
   recRef.current = rec;
   const type = rec.type;
   const isCount = !!rec.count;
-  const dKey = isCount ? 'count' : type;
+  const isOpening = !!rec.opening;
+  const dKey = isCount ? 'count' : isOpening ? 'opening' : type;
 
   useEffect(() => {
     if (!editing) try { localStorage.setItem(draftKey(dKey), JSON.stringify(rec)); } catch {}
@@ -397,6 +426,7 @@ export function RecordForm({ type: typeProp, editId, copyFrom }) {
     const saved = saveRecord(clean_, editing ? 'edited' : 'created');
     if (!editing) try { localStorage.removeItem(draftKey(dKey)); } catch {}
     toast(isCount ? tr(`Shelf ${saved.loc} counted: ${saved.countResult.found} of ${saved.countResult.expected} found, ${saved.countResult.missing.length} missing, ${saved.countResult.extra.length} extra.`, `Đã kiểm kê kệ ${saved.loc}: tìm thấy ${saved.countResult.found} / ${saved.countResult.expected}, thiếu ${saved.countResult.missing.length}, thừa ${saved.countResult.extra.length}.`)
+      : isOpening ? tr(`Opening stock ${saved.docNo} saved: ${labels} stickers to print.`, `Đã lưu tồn đầu kỳ ${saved.docNo}: ${labels} nhãn cần in.`)
       : type === 'putaway' ? tr(`${saved.scans.length} cartons put on ${saved.loc}.`, `Đã xếp ${saved.scans.length} thùng lên ${saved.loc}.`) : tr(`${typeName(type)} ${saved.docNo} saved.`, `Đã lưu ${typeName(type).toLowerCase()} ${saved.docNo}.`));
     if (nextShelf) {
       // Straight on to the next shelf in the same warehouse.
@@ -415,6 +445,7 @@ export function RecordForm({ type: typeProp, editId, copyFrom }) {
     try { localStorage.removeItem(draftKey(dKey)); } catch {}
     const r = newRecord(type);
     if (isCount) r.count = true;
+    if (isOpening) Object.assign(r, { opening: true, supplier: OPENING_SUPPLIER });
     r.lines = type === 'transfer' || type === 'inbound' || type === 'putaway' ? [] : [blankLine(1)];
     r.nextLn = r.lines.length ? 2 : 1;
     setRec(r); setRestored(false);
@@ -428,6 +459,7 @@ export function RecordForm({ type: typeProp, editId, copyFrom }) {
     transfer: [tr('Warehouse transfer', 'Chuyển kho'), tr('Scan the labelled cartons that are moving. Unlabelled goods can be added as lines and get labels now.', 'Quét các thùng đã có nhãn được chuyển đi. Hàng chưa có nhãn có thể thêm thành dòng và in nhãn ngay.')],
     shipment: [tr('Shipment / packing list', 'Xuất hàng / packing list'), tr('Scan the production cartons that ship as they are. Only goods repacked into new cartons are entered below and get new labels.', 'Quét các thùng sản xuất xuất nguyên. Chỉ hàng đóng lại thùng mới được nhập bên dưới và in nhãn mới.')],
   }[type];
+  if (isOpening) titles.splice(0, 2, tr('Label existing stock (opening stock)', 'Dán nhãn hàng tồn (tồn đầu kỳ)'), tr('One time per warehouse. Count each shelf and fill the stock-in sheet with the Location and the original stock-in date of every line. Upload it here: the stickers print shelf by shelf. Stick one on each carton, then check each shelf with Stock count.', 'Một lần cho mỗi kho. Đếm từng kệ và điền file nhập kho, mỗi dòng có Vị trí và ngày nhập kho gốc. Tải lên đây: nhãn được in theo từng kệ. Dán một nhãn lên mỗi thùng, rồi kiểm tra từng kệ bằng Kiểm kê.'));
   if (isCount) titles.splice(0, 2, tr('Stock count', 'Kiểm kê'), tr('Scan the shelf label, then every carton on that shelf. The app shows what is missing, extra or on the wrong shelf. Cartons you scan are put on this shelf.', 'Quét nhãn kệ, rồi quét từng thùng trên kệ đó. Ứng dụng cho biết thùng thiếu, thừa hoặc sai kệ. Thùng được quét sẽ được ghi vào kệ này.'));
 
   return html`
@@ -438,22 +470,22 @@ export function RecordForm({ type: typeProp, editId, copyFrom }) {
 
     <div class="card form-card">
       <div class="form-grid">
-        ${type === 'putaway' && html`<${Field} label=${tr('Location (shelf)', 'Vị trí (kệ)')} required hint=${tr('e.g. A.1.2 = rack A, level 1, position 2', 'vd. A.1.2 = kệ A, tầng 1, ô 2')}>
-          <${Input} value=${rec.loc} onInput=${(v) => set({ loc: v.toUpperCase() })} cls="mono" placeholder="A.1.2" /></${Field}>`}
-        <${Field} label=${type === 'handoff' ? tr('Slip no. (Số)', 'Số phiếu') : type === 'shipment' ? tr('Invoice / packing no.', 'Số invoice / packing') : type === 'inbound' ? tr('Supplier packing list / invoice no.', 'Số packing list / invoice của NCC') : type === 'putaway' ? (isCount ? tr('Count no.', 'Số phiếu kiểm kê') : tr('Move no.', 'Số phiếu')) : tr('Transfer no.', 'Số phiếu chuyển')} required
+        ${type === 'putaway' && html`<${Field} label=${tr('Location (shelf)', 'Vị trí (kệ)')} required hint=${tr('e.g. A0302 = rack A, position 03, level 02 · A.1.2 = rack A, level 1, position 2', 'vd. A0302 = kệ A, ô 03, tầng 02 · A.1.2 = kệ A, tầng 1, ô 2')}>
+          <${Input} value=${rec.loc} onInput=${(v) => set({ loc: v.toUpperCase() })} cls="mono" placeholder="A0302 / A.1.2" /></${Field}>`}
+        <${Field} label=${type === 'handoff' ? tr('Slip no. (Số)', 'Số phiếu') : type === 'shipment' ? tr('Invoice / packing no.', 'Số invoice / packing') : type === 'inbound' ? (isOpening ? tr('Opening stock no.', 'Số phiếu tồn đầu kỳ') : tr('Supplier packing list / invoice no.', 'Số packing list / invoice của NCC')) : type === 'putaway' ? (isCount ? tr('Count no.', 'Số phiếu kiểm kê') : tr('Move no.', 'Số phiếu')) : tr('Transfer no.', 'Số phiếu chuyển')} required
           error=${taken ? tr(`Already used by ${taken.docNo} on ${taken.date}`, `Đã dùng cho phiếu ngày ${taken.date}`) : ''}
           hint=${type === 'handoff' && !editing ? tr('Continues the paper slip numbering', 'Tiếp nối số phiếu giấy') : ''}>
           <${Input} value=${rec.docNo} onInput=${(v) => set({ docNo: v })} cls="mono" />
         </${Field}>
         <${Field} label=${tr('Date', 'Ngày')} required><${Input} type="date" value=${rec.date} onInput=${(v) => set({ date: v })} /></${Field}>
-        ${type === 'putaway' ? '' : type === 'inbound' ? html`<${Field} label=${tr('Supplier', 'Nhà cung cấp')} required><${Input} value=${rec.supplier} onInput=${(v) => set({ supplier: v })} /></${Field}>`
+        ${type === 'putaway' || isOpening ? '' : type === 'inbound' ? html`<${Field} label=${tr('Supplier', 'Nhà cung cấp')} required><${Input} value=${rec.supplier} onInput=${(v) => set({ supplier: v })} /></${Field}>`
           : html`<${Field} label=${tr('From', 'Từ')}><${WhSelect} value=${rec.fromWh} onChange=${(v) => set({ fromWh: v })} warehouses=${wh} /></${Field}>`}
-        ${type !== 'shipment' && html`<${Field} label=${type === 'inbound' ? tr('Receiving warehouse', 'Kho nhận') : type === 'putaway' ? tr('Warehouse', 'Kho') : tr('To', 'Đến')}><${WhSelect} value=${rec.toWh} onChange=${(v) => set({ toWh: v })} warehouses=${wh} /></${Field}>`}
+        ${type !== 'shipment' && html`<${Field} label=${isOpening ? tr('Warehouse', 'Kho') : type === 'inbound' ? tr('Receiving warehouse', 'Kho nhận') : type === 'putaway' ? tr('Warehouse', 'Kho') : tr('To', 'Đến')}><${WhSelect} value=${rec.toWh} onChange=${(v) => set({ toWh: v })} warehouses=${wh} /></${Field}>`}
         ${type === 'handoff' && html`
           <${Field} label=${tr('Delivered by', 'Người giao (xuất)')}><${Input} value=${rec.deliveredBy} onInput=${(v) => set({ deliveredBy: v })} /></${Field}>
           <${Field} label=${tr('Received by', 'Người nhận')} hint=${tr('Optional — the warehouse confirms receipt on the saved slip', 'Tùy chọn — kho xác nhận nhận hàng trên phiếu đã lưu')}><${Input} value=${rec.receivedBy} onInput=${(v) => set({ receivedBy: v })} /></${Field}>
           <${Field} label=${tr('Receipt note no. (PNK)', 'Số phiếu nhập kho (PNK)')}><${Input} value=${rec.noteNo} onInput=${(v) => set({ noteNo: v })} placeholder="PNK0003012" /></${Field}>`}
-        ${type === 'inbound' && html`
+        ${type === 'inbound' && !isOpening && html`
           <${Field} label=${tr('Our PO to the supplier', 'PO của mình gửi NCC')}><${Input} value=${rec.extRef} onInput=${(v) => set({ extRef: v })} placeholder="PO-…" /></${Field}>
           <${Field} label=${tr('Country of origin', 'Xuất xứ')}><${Input} value=${rec.origin} onInput=${(v) => set({ origin: v })} /></${Field}>
           <${Field} label=${tr('Receipt note no. (PNK)', 'Số phiếu nhập kho (PNK)')}><${Input} value=${rec.noteNo} onInput=${(v) => set({ noteNo: v })} /></${Field}>`}
@@ -475,6 +507,7 @@ export function RecordForm({ type: typeProp, editId, copyFrom }) {
     </div>
 
     ${type === 'inbound' && html`<${ImportPackingList} rec=${rec} setRec=${setRec} />`}
+    ${isOpening && rec.lines.length > 0 && html`<${OpeningPanel} rec=${rec} setRec=${setRec} />`}
     ${type === 'shipment' && html`<${PickList} rec=${rec} setRec=${setRec} />`}
     ${type !== 'handoff' && type !== 'inbound' && html`<div class="scan-cta">
       <${Btn} kind="primary" icon="scan" onClick=${() => setScanOpen(true)}>${tr('Scan cartons', 'Quét thùng')}</${Btn}>
@@ -483,7 +516,7 @@ export function RecordForm({ type: typeProp, editId, copyFrom }) {
     ${isCount && html`<${CountPanel} rec=${rec} />`}
     <${ScannedList} rec=${rec} setRec=${setRec} />
 
-    ${type !== 'putaway' && html`<div class="block-title lines-title"><h3>${type === 'inbound' ? tr('Items on the packing list', 'Hàng trên packing list') : type === 'transfer' ? tr('Unlabelled goods', 'Hàng chưa có nhãn') : type === 'shipment' ? tr('Repacked into new cartons (new labels)', 'Đóng lại vào thùng mới (nhãn mới)') : tr('Items', 'Mã hàng')}</h3>
+    ${type !== 'putaway' && html`<div class="block-title lines-title"><h3>${isOpening ? tr('Stock on the shelves', 'Hàng trên kệ') : type === 'inbound' ? tr('Items on the packing list', 'Hàng trên packing list') : type === 'transfer' ? tr('Unlabelled goods', 'Hàng chưa có nhãn') : type === 'shipment' ? tr('Repacked into new cartons (new labels)', 'Đóng lại vào thùng mới (nhãn mới)') : tr('Items', 'Mã hàng')}</h3>
       <span>${rec.lines.length} ${tr(rec.lines.length === 1 ? 'line' : 'lines', 'dòng')}</span></div>
     <div class="lines">
       ${rec.lines.map((l, i) => html`<${LineCard} key=${l.ln} line=${l} idx=${i} type=${type} onChange=${(nl) => setLine(i, nl)} onRemove=${() => removeLine(i)} onDuplicate=${() => dupLine(i)} />`)}

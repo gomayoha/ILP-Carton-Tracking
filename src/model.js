@@ -21,7 +21,14 @@ export const typeShort = (t) => ({
   shipment: tr('Shipment', 'Xuất hàng'),
   putaway: tr('Put away', 'Xếp kệ'),
   count: tr('Stock count', 'Kiểm kê'),
+  opening: tr('Opening stock', 'Tồn đầu kỳ'),
 }[t] || t);
+
+// What a record is, for lists and titles: a stock count is a put-away with count: true, opening stock
+// (existing stock labelled once, 30 Dec 2026) is a supplier receipt with opening: true. No new record
+// types, so the Firestore rules stay the same.
+export const recKind = (r) => (r.count ? 'count' : r.opening ? 'opening' : r.type);
+export const OPENING_SUPPLIER = 'Opening stock';
 
 export const UNITS = [
   { code: 'piece', en: 'pcs', vi: 'cái' },
@@ -351,6 +358,8 @@ export function movementBlocks(rec, settings) {
   const from = warehouse(settings, rec.fromWh);
   const to = warehouse(settings, rec.toWh);
   const blocks = [];
+  // Opening stock is already in the stock reports: labelling it is not a movement.
+  if (rec.opening) return blocks;
   const row = (layout, dir, g, docs, remark, invoice, noteNo) => {
     const signed = dir === 'out' ? -g.qty : g.qty;
     if (layout === 'trading') return [invoice || '', g.ref || '', g.code, signed, g.cartons, dir, rec.date, docs, noteNo || ''];
@@ -394,7 +403,7 @@ export function validate(rec, { docNoTaken, count } = {}) {
     if (!count && !rec.count) req((rec.scans || []).length, 'Scan at least one carton.', 'Cần quét ít nhất một thùng.');
     return errors;
   }
-  if (rec.type === 'inbound') { req(clean(rec.supplier), 'Supplier is required.', 'Cần nhập nhà cung cấp.'); req(rec.toWh, 'Receiving warehouse is required.', 'Cần chọn kho nhận.'); }
+  if (rec.type === 'inbound') { if (!rec.opening) req(clean(rec.supplier), 'Supplier is required.', 'Cần nhập nhà cung cấp.'); req(rec.toWh, 'Receiving warehouse is required.', 'Cần chọn kho nhận.'); }
   else if (rec.type !== 'shipment') req(rec.fromWh !== rec.toWh, 'From and To must be different.', 'Nơi giao và nơi nhận phải khác nhau.');
   const lines = rec.lines || [];
   req(lines.length || (rec.scans || []).length || (rec.type === 'shipment' && (rec.pick || []).length), 'Add at least one item.', 'Cần thêm ít nhất một mã hàng.');
@@ -671,6 +680,26 @@ export function expandLocs(text, max = 500) {
     out.push(part);
   }
   return [...new Set(out)].slice(0, max);
+}
+
+// ── Opening stock (label the existing stock once, Ms Ly: 30 Dec 2026) ──────
+// The warehouse counts each shelf and fills the stock-in sheet ("QR in") with the Location and the
+// original stock-in date. Lines are sorted shelf by shelf, so the stickers print in the order the
+// team walks the racks (sticker n/of follows that order).
+export const openingSort = (lines) => lines.map((l, i) => [l, i])
+  .sort(([a, i], [b, j]) => locCompare(normLoc(a.location), normLoc(b.location)) || i - j).map(([l]) => l);
+
+// What to fix before printing: lines without a shelf, without a stock-in date (FIFO would treat the
+// carton as new), without pcs per carton; and records too big for one save (≈4,000 cartons max).
+export function openingChecks(lines, maxCartons = 3000) {
+  const ls = (lines || []).filter((l) => clean(l.code) || num(l.qty) > 0);
+  const codes = (f) => [...new Set(ls.filter(f).map((l) => clean(l.code)))];
+  const cartons = ls.reduce((a, l) => a + split(l.qty, l.ppc).count, 0);
+  return {
+    lines: ls.length, cartons, shelves: new Set(ls.map((l) => normLoc(l.location)).filter(Boolean)).size,
+    noLoc: codes((l) => !normLoc(l.location)), noDate: codes((l) => !l.stockInDate), noPpc: codes((l) => !num(l.ppc)),
+    tooBig: cartons > maxCartons,
+  };
 }
 
 // ── Standard stock data (one format for every warehouse) ────────────────────
