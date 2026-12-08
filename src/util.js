@@ -40,7 +40,7 @@ export function num(v) {
   if (typeof v === 'number') return isFinite(v) ? v : 0;
   let t = String(v).trim();
   // Decimal comma (France, Vietnam): "12,5" = 12.5, "1.234,5" = 1234.5. "1,000" stays one thousand.
-  if (/^-?\d+,\d{1,2}$/.test(t) || /^-?\d+,\d{4,}$/.test(t)) t = t.replace(',', '.');
+  if (/^-?\d+,\d{1,2}$/.test(t) || /^-?\d+,\d{4,}$/.test(t) || /^-?0,\d+$/.test(t)) t = t.replace(',', '.'); // "0,125" = 0.125
   else if (/^-?\d{1,3}(\.\d{3})+,\d+$/.test(t)) t = t.replace(/\./g, '').replace(',', '.');
   const n = parseFloat(t.replace(/,/g, ''));
   return isFinite(n) ? n : 0;

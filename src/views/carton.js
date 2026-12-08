@@ -44,6 +44,8 @@ export function CartonResult({ cid, compact }) {
       ? html`<${Chip} kind="info" icon="truck">${tr('Shipped', 'Đã xuất')} · ${loc.rec.docNo}</${Chip}>`
       : now?.used
       ? html`<${Chip} kind="info" icon="swap">${tr('Given to Production', 'Đã giao sản xuất')}${now.used.req ? ' · ' + now.used.req : ''}</${Chip}>`
+      : loc?.notInStock
+      ? html`<${Chip} kind="warn" icon="alert">${tr('Not in stock yet (not received)', 'Chưa có trong kho (chưa nhận)')}</${Chip}>`
       : html`<${Chip} kind="good" icon="check">${tr('In', 'Tại')} ${wh(loc?.wh)}${loc?.loc ? ' · ' + loc.loc : ''}${loc?.opened ? ' · ' + tr('opened', 'đã mở') : ''}</${Chip}>`;
 
   return html`<div class=${'card result ' + (voided ? 'void' : '')}>

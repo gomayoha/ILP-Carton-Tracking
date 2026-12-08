@@ -414,7 +414,7 @@ export function movementBlocks(rec, settings) {
 
 // ── Validation ──────────────────────────────────────────────────────────────
 
-export function validate(rec, { docNoTaken, count } = {}) {
+export function validate(rec, { docNoTaken, count, whCodes } = {}) {
   const errors = [];
   const req = (cond, en, vi) => { if (!cond) errors.push(tr(en, vi)); };
   req(clean(rec.docNo), 'Document number is required.', 'Cần nhập số phiếu.');
@@ -436,11 +436,14 @@ export function validate(rec, { docNoTaken, count } = {}) {
     req(rec.fromWh && rec.toWh, 'Choose both warehouses (from and to).', 'Cần chọn cả kho đi và kho đến.');
     req(rec.fromWh !== rec.toWh, 'From and To must be different.', 'Nơi giao và nơi nhận phải khác nhau.');
   }
+  // Only warehouses the group really has (review #38).
+  if (whCodes) for (const w of [rec.fromWh, rec.toWh]) if (w && !whCodes.includes(w)) errors.push(tr(`Unknown warehouse "${w}".`, `Kho "${w}" không tồn tại.`));
   // A carton taken out with a quantity of 0 (field left empty) takes nothing; ask for the real amount (review #5).
   if (rec.type === 'shipment' || rec.issue || rec.ret) {
     for (const s of rec.scans || []) {
       if (s.qty === undefined || s.qty === null) continue; // old scans: whole carton
       if (!(num(s.qty) > 0)) errors.push(tr(`Carton ${s.cid}: enter the quantity (more than 0), or remove the scan.`, `Thùng ${s.cid}: nhập số lượng (lớn hơn 0), hoặc xóa thùng đã quét.`));
+      else if (num(s.full) > 0 && num(s.qty) > num(s.full)) errors.push(tr(`Carton ${s.cid}: ${s.qty} is more than it can take (${s.full}).`, `Thùng ${s.cid}: ${s.qty} nhiều hơn mức cho phép (${s.full}).`));
     }
   }
   const lines = rec.lines || [];
@@ -452,6 +455,12 @@ export function validate(rec, { docNoTaken, count } = {}) {
     if (num(l.ppc) < 0) errors.push(tr(`Line ${n}: pcs per carton cannot be negative.`, `Dòng ${n}: số lượng/thùng không được âm.`));
     // No pcs per carton = no stickers, yet the quantity would still count (review #15).
     else if (num(l.qty) > 0 && !(num(l.ppc) > 0)) errors.push(tr(`Line ${n}: pcs per carton is required (or use "1 sticker for the whole line").`, `Dòng ${n}: cần nhập số lượng/thùng (hoặc chọn "1 nhãn cho cả dòng").`));
+    // At most 3 decimals, and the stickers must add up to the line quantity (review #15).
+    else if (num(l.qty) > 0) {
+      const dec = (v) => Math.abs(round(num(v), 3) - num(v)) > 1e-9;
+      if (dec(l.qty) || dec(l.ppc)) errors.push(tr(`Line ${n}: use at most 3 decimals.`, `Dòng ${n}: tối đa 3 chữ số thập phân.`));
+      else if (split(l.qty, l.ppc).count < 1) errors.push(tr(`Line ${n}: the quantity is too small to make a sticker.`, `Dòng ${n}: số lượng quá nhỏ để in nhãn.`));
+    }
   });
   return errors;
 }
@@ -628,7 +637,7 @@ export function moveCarton(c, r, s) {
   const q = num(s.qty);
   // A quantity that was typed but is 0 (or cleared) takes nothing; it never means "the whole carton"
   // (review #5). Old scans saved without any quantity still mean the whole carton.
-  const typed = s.qty !== undefined && s.qty !== null && s.qty !== '';
+  const typed = s.qty !== undefined && s.qty !== null; // '' typed and cleared = nothing (review #5)
   if (r.type === 'shipment') {
     if (typed && !(q > 0)) return;
     // Opened carton: only part taken, the rest stays in stock under the same QR (Ms Ly, 26 Nov 2026).
@@ -638,7 +647,7 @@ export function moveCarton(c, r, s) {
   if (r.type === 'putaway') {
     // A stock count only reports a carton from another warehouse; moving it between warehouses needs a
     // transfer (review #12). Within the warehouse, a carton found on the wrong shelf is put right.
-    if (r.count && c.wh !== r.toWh) return;
+    if (r.count && c.wh !== r.toWh) return 'skip';
     Object.assign(c, { wh: r.toWh, loc: normLoc(r.loc) }); return;
   }
   if (r.type !== 'transfer') return;
@@ -675,8 +684,9 @@ export function currentStock(records, { withUsed = false } = {}) {
     for (const s of r.scans || []) {
       const c = now.get(s.cid);
       if (!c) continue;
-      if (moveCarton(c, r, s) === 'gone') now.delete(s.cid);
-      else if (r.type === 'putaway' || (r.type === 'transfer' && c.wh === r.toWh)) c.date = r.date;
+      const res = moveCarton(c, r, s);
+      if (res === 'gone') now.delete(s.cid);
+      else if (res !== 'skip' && (r.type === 'putaway' || (r.type === 'transfer' && c.wh === r.toWh))) c.date = r.date;
     }
   }
   return withUsed ? [...now.values()] : [...now.values()].filter((c) => !c.used);
@@ -713,19 +723,58 @@ export function scanDecision(cur, c, now, { gone = false, room } = {}) {
 // Other active records that depend on record `id` (review #17): they scanned cartons this record created,
 // or (for restoring a voided record) they scanned the same cartons since. Void / delete / restore must not
 // leave them pointing at cartons that vanished or were moved twice.
-export function dependants(records, id, { restoring = false } = {}) {
+export function dependants(records, id) {
+  // Voiding or restoring a record changes what happened to its cartons before every later record that
+  // scanned them (e.g. an issue to Production and the return of the leftovers, review #17 / #19).
   const me = records.find((r) => r.id === id);
-  const mine = new Set(restoring ? (me?.scans || []).map((s) => s.cid) : []);
+  const mine = new Set((me?.scans || []).map((s) => s.cid));
   const later = (r) => me && recOrder(me, r) < 0;
   return records.filter((r) => r.id !== id && r.status !== 'void' && !r.deleted
     && (r.scans || []).some((s) => s.from === id || String(s.cid).startsWith(id + '-') || (mine.has(s.cid) && later(r))));
 }
 
+// Every scan is checked again when the record is saved (review #6, #13, #19): the warehouse, shelf, pick
+// list or quantities may have been changed after scanning. `stock` = currentStock of every OTHER record
+// (withUsed for returns); `rooms` = { cid: returnRoom(...).room } for returns. Returns error texts.
+export function checkScans(rec, stock, { rooms = {} } = {}) {
+  if (rec.count) return [];
+  const errors = [];
+  const err = (en, vi) => errors.push(tr(en, vi));
+  const byId = new Map(stock.map((c) => [c.cid, c]));
+  const seen = new Set();
+  const got = new Map();
+  for (const s of rec.scans || []) {
+    if (seen.has(s.cid)) { err(`Carton ${s.cid} is scanned twice.`, `Thùng ${s.cid} bị quét hai lần.`); continue; }
+    seen.add(s.cid);
+    const c = byId.get(s.cid);
+    const q = s.qty === undefined || s.qty === null ? (c ? num(c.qty) : 0) : num(s.qty);
+    got.set(s.code, round((got.get(s.code) || 0) + q, 3));
+    if (rec.ret) {
+      if (!c) err(`Carton ${s.cid} is not known as given to Production.`, `Thùng ${s.cid} không có trong hàng đã giao sản xuất.`);
+      else if (q > num(rooms[s.cid] ?? 0)) err(`Carton ${s.cid}: at most ${fmtQ(rooms[s.cid] ?? 0)} can come back.`, `Thùng ${s.cid}: tối đa ${fmtQ(rooms[s.cid] ?? 0)} được trả về.`);
+      continue;
+    }
+    if (!c || c.used) { err(`Carton ${s.cid} is not in stock any more.`, `Thùng ${s.cid} không còn trong kho.`); continue; }
+    const where = rec.type === 'putaway' ? rec.toWh : rec.fromWh;
+    if (where && c.wh !== where) err(`Carton ${s.cid} is in ${c.wh}, not ${where}. Remove it or change the warehouse back.`, `Thùng ${s.cid} đang ở kho ${c.wh}, không phải ${where}. Xóa thùng hoặc đổi lại kho.`);
+    if (rec.type !== 'putaway' && q > num(c.qty)) err(`Carton ${s.cid}: ${fmtQ(q)} taken but only ${fmtQ(c.qty)} in it.`, `Thùng ${s.cid}: lấy ${fmtQ(q)} nhưng chỉ còn ${fmtQ(c.qty)}.`);
+  }
+  if ((rec.pick || []).length && rec.type === 'shipment') {
+    const want = new Map(rec.pick.map((p) => [p.code, num(p.qty)]));
+    for (const [code, q] of got) {
+      if (!want.has(code)) err(`${code} is not on the pick list. Remove its cartons.`, `${code} không có trong danh sách lấy hàng. Hãy xóa các thùng đó.`);
+      else if (q > want.get(code)) err(`${code}: ${fmtQ(q)} taken but ${fmtQ(want.get(code))} asked. Take less from the last carton.`, `${code}: lấy ${fmtQ(q)} nhưng chỉ yêu cầu ${fmtQ(want.get(code))}. Lấy ít hơn từ thùng cuối.`);
+    }
+  }
+  return errors;
+}
+const fmtQ = (v) => String(round(num(v), 3));
+
 // Leftovers back from Production (review #19). A unit used up at Production comes back with at most what
 // it had. A unit still on its shelf can only get back the loose pieces given out from it under a GR and
 // not returned yet; nothing else (e.g. pieces shipped to a customer) can come back this way.
-export function returnRoom(records, cid, toWh, fromWh = 'PRO') {
-  const now = currentStock(records, { withUsed: true }).find((c) => c.cid === cid);
+export function returnRoom(records, cid, toWh, fromWh = 'PRO', stockWithUsed = null) {
+  const now = (stockWithUsed || currentStock(records, { withUsed: true })).find((c) => c.cid === cid);
   if (!now) return { room: 0, onShelf: false, now: null };
   if (now.used || now.wh === fromWh) return { room: num(now.qty), onShelf: false, now }; // at Production
   if (now.wh !== toWh) return { room: 0, onShelf: false, now }; // in some other warehouse: not a leftover

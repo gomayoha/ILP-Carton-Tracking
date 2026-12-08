@@ -20,15 +20,18 @@ function LabelPreview({ rec, carton, device }) {
 function ReceiptModal({ rec, onClose }) {
   const expected = expectedCartonIds(rec);
   // Scans are kept on the phone while counting, so closing the app does not lose them (review #33).
+  // Kept with the scans: how they were taken ("mark all"), the reason and who (review R1). Only IDs that
+  // belong to this record now are kept (its lines may have changed since, review R3).
   const keep = `ilp.receipt.${rec.id}`;
-  const [ids, setIds] = useState(() => { let saved = []; try { saved = JSON.parse(localStorage.getItem(keep) || '[]'); } catch {} return new Set([...(rec.receipt?.ids || []), ...saved]); });
+  const draft = (() => { try { const d = JSON.parse(localStorage.getItem(keep) || 'null'); return Array.isArray(d) ? { ids: d } : d || {}; } catch { return {}; } })();
+  const [ids, setIds] = useState(() => new Set([...(rec.receipt?.ids || []), ...(draft.ids || [])].filter((id) => expected.includes(id))));
   const idsRef = useRef(ids);
-  const [bulk, setBulk] = useState(!!rec.receipt?.markedAll);
-  const [by, setBy] = useState(rec.receipt?.by || rec.receivedBy || '');
-  const [note, setNote] = useState(rec.receipt?.note || '');
+  const [bulk, setBulk] = useState(!!(rec.receipt?.markedAll || draft.bulk));
+  const [by, setBy] = useState(draft.by || rec.receipt?.by || rec.receivedBy || '');
+  const [note, setNote] = useState(draft.note ?? rec.receipt?.note ?? '');
   const [log, setLog] = useState([]);
   const add = (msg, kind) => setLog((l) => [{ msg, kind }, ...l].slice(0, 20));
-  const store_ = (n) => { try { localStorage.setItem(keep, JSON.stringify([...n])); } catch {} };
+  const store_ = (n, more = {}) => { try { localStorage.setItem(keep, JSON.stringify({ ids: [...n], bulk, by, note, ...more })); } catch {} };
   const mark = (cid) => { const n = new Set(idsRef.current); n.add(cid); idsRef.current = n; setIds(n); store_(n); };
 
   const onCode = (text) => {
@@ -38,7 +41,7 @@ function ReceiptModal({ rec, onClose }) {
     if (idsRef.current.has(p.cartonId)) { feedback(false); add(`${p.cartonId} — ${tr('already counted', 'đã đếm rồi')}`, 'warn'); return; }
     mark(p.cartonId); feedback(true); add(`${p.cartonId} — ${tr('counted', 'đã đếm')}`, 'good');
   };
-  const missing = expected.length - ids.size;
+  const missing = expected.filter((id) => !ids.has(id)).length;
   const confirm = () => {
     if (!clean_(by)) { toast(tr('Enter who received the goods.', 'Nhập tên người nhận hàng.'), 'bad'); return; }
     // "Mark all received" without scanning is allowed, but it is recorded as such and needs a reason (review #50).
@@ -50,8 +53,8 @@ function ReceiptModal({ rec, onClose }) {
   };
   return html`<${Modal} title=${tr('Confirm receipt', 'Xác nhận nhận hàng')} onClose=${onClose} wide footer=${html`<span class="muted">${ids.size} / ${expected.length} ${tr('cartons counted', 'thùng đã đếm')}</span><${Btn} onClick=${onClose}>${tr('Cancel', 'Hủy')}</${Btn}><${Btn} kind="primary" icon="check" onClick=${confirm}>${tr('Confirm receipt', 'Xác nhận')}</${Btn}>`}>
     <div class="form-grid">
-      <${Field} label=${tr('Received by', 'Người nhận')} required><${Input} value=${by} onInput=${setBy} /></${Field}>
-      <${Field} label=${tr('Note (e.g. shortage)', 'Ghi chú (vd: thiếu hàng)')}><${Input} value=${note} onInput=${setNote} /></${Field}>
+      <${Field} label=${tr('Received by', 'Người nhận')} required><${Input} value=${by} onInput=${(v) => { setBy(v); store_(idsRef.current, { by: v }); }} /></${Field}>
+      <${Field} label=${bulk ? tr('Reason for not scanning (required)', 'Lý do không quét (bắt buộc)') : tr('Note (e.g. shortage)', 'Ghi chú (vd: thiếu hàng)')} required=${bulk}><${Input} value=${note} onInput=${(v) => { setNote(v); store_(idsRef.current, { note: v }); }} /></${Field}>
     </div>
     <div class="scan-layout in-modal">
       <${Scanner} onCode=${onCode} compact />
@@ -59,7 +62,7 @@ function ReceiptModal({ rec, onClose }) {
     </div>
     ${bulk
       ? html`<p class="bad-text small"><b>${tr('All marked as received WITHOUT scanning.', 'Đã đánh dấu nhận đủ KHÔNG quét.')}</b> ${tr('This is recorded on the receipt. Write the reason in the note.', 'Điều này được ghi lại. Hãy ghi lý do vào ghi chú.')}</p>`
-      : html`<${Btn} small onClick=${() => { const n = new Set(expected); idsRef.current = n; setIds(n); store_(n); setBulk(true); }}>${tr('Mark all received without scanning (needs a reason)', 'Đánh dấu nhận đủ không quét (cần lý do)')}</${Btn}>`}
+      : html`<${Btn} small onClick=${() => { const n = new Set(expected); idsRef.current = n; setIds(n); store_(n, { bulk: true }); setBulk(true); }}>${tr('Mark all received without scanning (needs a reason)', 'Đánh dấu nhận đủ không quét (cần lý do)')}</${Btn}>`}
   </${Modal}>`;
 }
 const clean_ = (v) => String(v ?? '').trim();
@@ -183,7 +186,7 @@ export function RecordView({ id }) {
       ${!voided && html`<a class="btn secondary" href=${'#/r/' + rec.id + '/edit'}><${Icon} name="edit" /><span>${tr('Edit', 'Sửa')}</span></a>`}
       <a class="btn secondary" href=${'#/new/' + (rec.count ? 'count' : isOpen ? 'opening' : rec.issue ? 'issue' : rec.ret ? 'return' : rec.type) + '?copy=' + rec.id}><${Icon} name="copy" /><span>${tr('Copy as new', 'Sao chép thành mới')}</span></a>
       ${voided
-        ? html`<${Btn} icon="undo" onClick=${() => { const dep = recordsUsingCartonsOf(rec.id, { restoring: true }); if (dep.length) { toast(tr(`Cannot restore: ${dep.map((r) => r.docNo).join(', ')} used these cartons since. Void that first, or keep this one void.`, `Không khôi phục được: ${dep.map((r) => r.docNo).join(', ')} đã dùng các thùng này sau đó. Hủy phiếu đó trước, hoặc giữ phiếu này ở trạng thái hủy.`), 'bad', 8000); return; } restoreRecord(rec.id); }}>${tr('Restore', 'Khôi phục')}</${Btn}>`
+        ? html`<${Btn} icon="undo" onClick=${() => { const dep = recordsUsingCartonsOf(rec.id); if (dep.length) { toast(tr(`Cannot restore: ${dep.map((r) => r.docNo).join(', ')} used these cartons since. Void that first, or keep this one void.`, `Không khôi phục được: ${dep.map((r) => r.docNo).join(', ')} đã dùng các thùng này sau đó. Hủy phiếu đó trước, hoặc giữ phiếu này ở trạng thái hủy.`), 'bad', 8000); return; } restoreRecord(rec.id); }}>${tr('Restore', 'Khôi phục')}</${Btn}>`
         : html`<${Btn} kind="danger-ghost" icon="ban" onClick=${() => { const dep = recordsUsingCartonsOf(rec.id); if (dep.length) { toast(tr(`Cannot void: ${dep.map((r) => r.docNo).join(', ')} scanned cartons from this record. Void those first.`, `Không hủy được: ${dep.map((r) => r.docNo).join(', ')} đã quét thùng của phiếu này. Hãy hủy các phiếu đó trước.`), 'bad', 8000); return; } setConfirm('void'); }}>${tr('Void', 'Hủy phiếu')}</${Btn}>`}
       ${/* Delete only a voided record nothing depends on (review #17); everything else is voided, never erased. */ ''}
       ${voided && !recordsUsingCartonsOf(rec.id).length && html`<${Btn} kind="danger-ghost" icon="trash" onClick=${() => setConfirm('delete')}>${tr('Delete permanently', 'Xóa hẳn')}</${Btn}>`}

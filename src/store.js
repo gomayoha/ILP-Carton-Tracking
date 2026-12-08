@@ -285,7 +285,9 @@ export function saveRecord(rec, action = 'edited') {
   // An edit never sends the receipt or the print counts: those are changed only by their own small
   // updates, so an edit from a phone with an older copy cannot erase them (review #18).
   // The history gets only the new line added, for the same reason.
-  if (prev) { const { receipt, printed, history, ...rest } = out; backend.patchRecord(out.id, rest, { push: history[history.length - 1] }).catch((e) => toast(`Sync error: ${e.message || e}`, 'bad', 6000)); }
+  // Void / restore and the last-print time have their own small updates too: an edit never sends them,
+  // so an edit from an older copy cannot bring a voided record back (review #18).
+  if (prev) { const { receipt, printed, history, status, voidReason, voidedAt, lastPrintedAt, ...rest } = out; backend.patchRecord(out.id, rest, { push: history[history.length - 1] }).catch((e) => toast(`Sync error: ${e.message || e}`, 'bad', 6000)); }
   else backend.saveRecord(out).catch((e) => toast(`Sync error: ${e.message || e}`, 'bad', 6000));
   if (action !== 'voided' && action !== 'printed') learnFromRecord(out);
   return out;
@@ -294,7 +296,7 @@ export function saveRecord(rec, action = 'edited') {
 export function voidRecord(id, reason) {
   const rec = getRecord(id);
   if (!rec) return;
-  saveRecord({ ...rec, status: 'void', voidReason: reason, voidedAt: Date.now() }, 'voided');
+  patch(id, { status: 'void', voidReason: reason, voidedAt: Date.now() }, {}, 'voided');
 }
 
 // Permanent delete. All details are wiped; only an empty marker is kept so that other devices
@@ -319,25 +321,27 @@ export function recordsUsingCartonsOf(id, opts) {
 export function restoreRecord(id) {
   const rec = getRecord(id);
   if (!rec) return;
-  saveRecord({ ...rec, status: 'active', voidReason: '', voidedAt: null }, 'restored');
+  patch(id, { status: 'active', voidReason: '', voidedAt: null }, {}, 'restored');
 }
 
-// A small update of only some fields (receipt, print counts), shown at once on this phone.
+// A small update of only some fields (receipt, print counts, void / restore), shown at once on this phone.
+// Only the named fields are sent (never type or status unless named), so it cannot undo another phone's change.
+// Prints add no history line: the count is enough, and the history must not grow without end (review R4).
 function patch(id, fields, opts = {}, action) {
   const rec = getRecord(id);
   if (!rec) return null;
-  const h = historyEntry(action);
-  const out = { ...rec, ...fields, rev: (rec.rev || 0) + 1, updatedAtClient: Date.now(), history: [...(rec.history || []), h].slice(-50) };
+  const h = opts.noHistory ? null : historyEntry(action);
+  const out = { ...rec, ...fields, rev: (rec.rev || 0) + 1, updatedAtClient: Date.now(), history: h ? [...(rec.history || []), h].slice(-50) : rec.history || [] };
   if (opts.inc) { out.printed = { ...(rec.printed || {}) }; for (const k of opts.inc) out.printed[k] = (out.printed[k] || 0) + 1; }
   state.records.set(id, out);
   emit();
-  backend.patchRecord(id, { ...fields, rev: out.rev, updatedAtClient: out.updatedAtClient, type: rec.type, status: rec.status }, { inc: opts.inc || [], push: h })
+  backend.patchRecord(id, { ...fields, rev: out.rev, updatedAtClient: out.updatedAtClient }, { inc: opts.inc || [], push: h })
     .catch((e) => toast(`Sync error: ${e.message || e}`, 'bad', 6000));
   return out;
 }
 
 export function markPrinted(id, what) {
-  patch(id, { lastPrintedAt: Date.now() }, { inc: [what] }, 'printed');
+  patch(id, { lastPrintedAt: Date.now() }, { inc: [what], noHistory: true }, 'printed');
 }
 
 // ── Cartons ─────────────────────────────────────────────────────────────────
@@ -365,24 +369,14 @@ export function cartonLocation(cid) {
   if (!found || !found.carton) return null;
   const moves = cartonMovements(cid);
   const last = moves[moves.length - 1];
-  // Raw materials to / from Production: where the unit really is (part taken = still on its shelf;
-  // given in full = used at Production until scanned back).
-  if (last && last.type === 'transfer' && (last.issue || last.ret)) {
-    const now = currentStock([...state.records.values()], { withUsed: true }).find((x) => x.cid === cid);
-    if (now) return { wh: now.wh, loc: now.loc, opened: !!now.opened, used: !!now.used, rec: last };
-  }
-  if (last && last.type === 'shipment') {
-    // Only part of the carton was taken: it is still in stock (opened), under the same QR.
-    const s = (last.scans || []).find((x) => x.cid === cid);
-    if (s && num(s.full) && num(s.qty) < num(s.full)) {
-      const now = currentStock([...state.records.values()]).find((x) => x.cid === cid);
-      if (now) return { wh: now.wh, loc: now.loc, opened: true, rec: last };
-    }
-    return { shipped: true, rec: last };
-  }
-  if (last) return { wh: last.toWh, loc: last.type === 'putaway' ? last.loc : '', rec: last };
+  // One truth: the same stock calculation as the Stock page, pick lists and counts (review R2 / #12).
+  const now = currentStock([...state.records.values()], { withUsed: true }).find((x) => x.cid === cid);
+  if (now) return { wh: now.wh, loc: now.loc || '', opened: !!now.opened, used: now.used || null, rec: last || found.rec };
+  const ship = [...moves].reverse().find((m) => m.type === 'shipment');
+  if (ship) return { shipped: true, rec: ship };
   if (found.rec.type === 'shipment') return { shipped: true, rec: found.rec, isShippingLabel: true };
-  return { wh: found.rec.toWh, loc: found.carton.location || '', rec: found.rec };
+  // Not in stock and never shipped: its record is voided or not received yet.
+  return { wh: found.rec.toWh, loc: found.carton.location || '', rec: found.rec, notInStock: true };
 }
 
 export function allCartonsCount() {

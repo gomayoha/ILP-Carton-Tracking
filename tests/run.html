@@ -15,7 +15,7 @@
 <p>Open this page from the local server (e.g. http://127.0.0.1:8765/tests/run.html). Every line should be green.</p>
 <div id="out"></div>
 <script type="module">
-  import { split, notation, packingRows, totals, movementBlocks, recordCartons, fmtWO, validate, handNotation, perCartonNotation, receiptState, hasReceipt, scanGroups, packingListLines, cartonPallet, excelDate, pickFromLines, pickProgress, currentStock, stockByLocation, rackOf, locLabel, cartonLedger, stockDataRows, STOCK_DATA_HEADER, textToLines, linesToTable, docNum, parseDims, docPO, pickSuggest, pickPlan, docSupplier, docNumber, qrInRows, STOCK_IN_HEADER, looseLines, closestCode, supplierStickerRows, supplierEmail, shelfCount, expandLocs, locParts, openingSort, openingChecks, recKind, moveCarton, shelvesAlreadyStocked, qtyText, mergeUnits, scanDecision, returnRoom, UNITS, dependants } from '../src/model.js';
+  import { split, notation, packingRows, totals, movementBlocks, recordCartons, fmtWO, validate, handNotation, perCartonNotation, receiptState, hasReceipt, scanGroups, packingListLines, cartonPallet, excelDate, pickFromLines, pickProgress, currentStock, stockByLocation, rackOf, locLabel, cartonLedger, stockDataRows, STOCK_DATA_HEADER, textToLines, linesToTable, docNum, parseDims, docPO, pickSuggest, pickPlan, docSupplier, docNumber, qrInRows, STOCK_IN_HEADER, looseLines, closestCode, supplierStickerRows, supplierEmail, shelfCount, expandLocs, locParts, openingSort, openingChecks, recKind, moveCarton, shelvesAlreadyStocked, qtyText, mergeUnits, scanDecision, returnRoom, UNITS, dependants, checkScans } from '../src/model.js';
   import { incrementDocNo, norm, num } from '../src/util.js';
   import { parseScan, cartonPayload, locationPayload } from '../src/qr.js';
   import { DEFAULT_SETTINGS } from '../src/store.js';
@@ -401,6 +401,33 @@
     eq('#17 a voided shipment cannot be restored once the carton shipped again', dependants([R, { ...shipA, status: 'void' }, shipB], 'REVSHA01', { restoring: true }).map((r) => r.id), ['REVSHB01']);
     const putEarly = { id: 'REVPA001', type: 'putaway', toWh: 'PACK', loc: 'A0101', date: '2026-12-01', createdAt: 1.5, status: 'active', scans: [{ cid: C(1), code: 'ITEM1' }] };
     eq('#17 an earlier put-away does not block restoring', dependants([R, putEarly, { ...shipA, status: 'void' }], 'REVSHA01', { restoring: true }).length, 0);
+    // ── ChatGPT re-check of v1.11.0 (acceptance tests 1–8, R1–R6) ──
+    // Test 1: issue 30, return 30, then void the issue → refused (never 130 from 100)
+    const iss1 = { id: 'ACCIS001', type: 'transfer', issue: true, reqNo: 'GR1', fromWh: 'PACK', toWh: 'PRO', date: '2026-12-03', createdAt: 3, status: 'active', scans: [{ cid: C(1), code: 'ITEM1', qty: 30, full: 100 }] };
+    const ret1 = { id: 'ACCRT001', type: 'transfer', ret: true, fromWh: 'PRO', toWh: 'PACK', date: '2026-12-04', createdAt: 4, status: 'active', scans: [{ cid: C(1), code: 'ITEM1', qty: 30, full: 30, onShelf: true }] };
+    eq('acc 1: the return depends on the issue, so the issue cannot be voided', dependants([R, iss1, ret1], 'ACCIS001').map((r) => r.id), ['ACCRT001']);
+    eq('acc 1: balance stays 100', currentStock([R, iss1, ret1]).find((c) => c.cid === C(1)).qty, 100);
+    eq('acc 1: a return of 60 against room 30 fails at save', checkScans({ ...ret1, scans: [{ cid: C(1), code: 'ITEM1', qty: 60, full: 30, onShelf: true }] }, currentStock([R, iss1], { withUsed: true }), { rooms: { [C(1)]: 30 } }).length, 1);
+    // Test 2: request 40, scan 100 → 40; changing it to 100, the source to FR, or the list to item Y blocks saving
+    const st2 = currentStock([R]);
+    const pick40 = { type: 'shipment', fromWh: 'PACK', customer: 'X', pick: [{ code: 'ITEM1', qty: 40 }], scans: [{ cid: C(1), code: 'ITEM1', qty: 40, full: 100 }] };
+    eq('acc 2: 40 of 100 for a request of 40 saves', checkScans(pick40, st2), []);
+    eq('acc 2: changed to 100 → blocked', checkScans({ ...pick40, scans: [{ ...pick40.scans[0], qty: 100 }] }, st2).length, 1);
+    eq('acc 2: source changed to FR → blocked', checkScans({ ...pick40, fromWh: 'FR' }, st2).length, 1);
+    eq('acc 2: list replaced by item Y → blocked', checkScans({ ...pick40, pick: [{ code: 'ITEMY', qty: 40 }] }, st2).length, 1);
+    eq('acc 2: 101 against 100 → blocked', validate({ ...pick40, docNo: 'I9', date: '2026-12-02', scans: [{ ...pick40.scans[0], qty: 101 }] }).some((e) => /more than it can take/.test(e)), true);
+    eq('acc 2: a stored empty quantity takes nothing', currentStock([R, { ...shipQ(''), id: 'ACCSH002' }]).find((c) => c.cid === C(1))?.qty, 100);
+    eq('acc 2: a carton already gone is caught at save', checkScans({ ...pick40, scans: [{ cid: C(1), code: 'ITEM1', qty: 40, full: 100 }] }, currentStock([R, shipQ(100)])).length, 1);
+    // Test 3: counting the PACK carton in FR changes nothing (not the warehouse, not the date)
+    const c3 = currentStock([R, cntFR]).find((c) => c.cid === C(2));
+    eq('acc 3: foreign count leaves warehouse and date alone', [c3.wh, c3.date], ['PACK', '2026-12-01']);
+    eq('acc 3: put-away of a carton from another warehouse is caught at save', checkScans({ type: 'putaway', toWh: 'FR', loc: 'A.1.1', scans: [{ cid: C(2), code: 'ITEM1' }] }, currentStock([R])).length, 1);
+    // Test 4: unsupported precision
+    eq('acc 4: 0.0001 with 1 per carton is refused', validate({ type: 'inbound', supplier: 'S', docNo: 'S2', date: '2026-12-01', toWh: 'PACK', lines: [{ code: 'ITEM1', qty: 0.0001, ppc: 1 }] }).length > 0, true);
+    eq('acc 4: unknown warehouse is refused', validate({ type: 'transfer', docNo: 'T2', date: '2026-12-01', fromWh: 'UNKNOWN', toWh: 'PACK', lines: [{ code: 'ITEM1', qty: 10, ppc: 10 }] }, { whCodes: ['PACK', 'FR'] }).some((e) => /Unknown warehouse/.test(e)), true);
+    // Test 8: numbers and IDs
+    eq('acc 8: "0,125" kg = 0.125', num('0,125'), 0.125);
+    eq('#43 an ID with extra letters after it is refused', parseScan('ILP:ABCDEFGH-1-1XYZ'), null);
     // #13 put away: cartons only after a shelf
     eq('#13 put away: scan the shelf first', scanDecision({ type: 'putaway', toWh: 'PACK', loc: '', scans: [] }, card(1), at(C(1))).why, 'noShelf');
   }

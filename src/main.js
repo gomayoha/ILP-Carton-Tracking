@@ -41,6 +41,8 @@ function SyncPill({ s }) {
   if (s.mode === 'local') return html`<span class="sync warn" title=${PRACTICE ? tr('Practice mode: saved only in this browser, not in the shared database.', 'Chế độ tập: chỉ lưu trên trình duyệt này, không vào cơ sở dữ liệu chung.') : tr('Data is saved only in this browser until Firebase is connected.', 'Dữ liệu chỉ lưu trên trình duyệt này cho đến khi kết nối Firebase.')}><${Icon} name="info" /><span class="st">${PRACTICE ? tr('Practice', 'Tập') : tr('Demo mode', 'Chế độ thử')}</span></span>`;
   const y = s.sync;
   if (y.error === 'permission') return html`<span class="sync bad"><${Icon} name="alert" /><span class="st">${tr('No access', 'Không có quyền')}</span></span>`;
+  // Any other server error (quota, bad data…) is shown too, never hidden behind green (review #9).
+  if (y.error) return html`<span class="sync bad" title=${String(y.error)}><${Icon} name="alert" /><span class="st">${tr('Sync problem', 'Lỗi đồng bộ')}</span></span>`;
   if (!y.online) return html`<span class="sync warn"><${Icon} name="wifiOff" /><span class="st">${tr('Offline', 'Mất mạng')}</span>${y.pending ? ` · ${y.pending}` : ''}</span>`;
   if (y.pending) return html`<span class="sync warn"><${Icon} name="refresh" cls="spin" /><span class="st">${tr('Syncing', 'Đang đồng bộ')}</span> ${y.pending}</span>`;
   // Green only when the server has answered and nothing is waiting to be sent, even from before a restart (review #9).
