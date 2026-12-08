@@ -138,6 +138,8 @@ Waiting on Yohan
 - [x] Pushed v1.9.2 (live 8 Dec 2026: sw.js v1.9.2 — FIFO pick list, supplier stickers, stock count, A0303 shelf labels)
 - [x] Pushed v1.9.3 (label existing stock; on GitHub by 8 Dec 2026)
 - [ ] Push v1.10.0 (raw materials to Production and back; review fixes; China 100 × 110 mm sticker) — in `main` since 8 Dec 2026; no Firestore rules / config change; Yohan only presses Push in GitHub Desktop, before the 9 Dec 2026 2:00 PM meeting
+- [ ] Outside AI review (8 Dec 2026): pack in `reference/review-pack/` (brief + code only: no CLAUDE.md / AGENTS.md / docs/SETUP.md / vendor / reference). Yohan uploads to ChatGPT (and Gemini), pastes the answers back; Claude checks each point against the code before anything is changed
+- [ ] `docs/SETUP.md` (public) names two customer brands in its open-mode warning — offered to Yohan to replace with "luxury brands" (8 Dec 2026)
 - [ ] Send the Vietnamese quick guide + presentation to the team
 - [x] Pushed v1.8.1 (checked live 30 Nov 2026: sw.js v1.8.1, all 8 warehouses, pick list buttons, no console errors)
 - [ ] Ask Ms Ly the 18 questions (`reference/review-1-dec/Questions for Ms Ly - warehouse process.pdf`), above all: where are CN / EX / HK, is PUR WH separate, pick list on paper or phone
