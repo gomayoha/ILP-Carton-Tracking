@@ -15,7 +15,7 @@ import { APP_URL } from './config.js';
 import { isLocalHost } from './util.js';
 
 // Whole IDs only (review #43): no digit or letter may follow, so carton 10000 is never read as 1000.
-const ID_RE = /(?<![0-9A-Z])([0-9A-HJKMNP-TV-Z]{8})-(\d{1,6})-(\d{1,6})(?![0-9A-Z])/;
+const ID_RE = /(?<![0-9A-Z-])([0-9A-HJKMNP-TV-Z]{8})-(\d{1,6})-(\d{1,6})(?![0-9A-Z-])/;
 const REC_RE = /#\/r\/([0-9A-HJKMNP-TV-Z]{8})\b/;
 
 export function appBaseUrl() {

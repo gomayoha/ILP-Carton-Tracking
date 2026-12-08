@@ -15,7 +15,7 @@
 <p>Open this page from the local server (e.g. http://127.0.0.1:8765/tests/run.html). Every line should be green.</p>
 <div id="out"></div>
 <script type="module">
-  import { split, notation, packingRows, totals, movementBlocks, recordCartons, fmtWO, validate, handNotation, perCartonNotation, receiptState, hasReceipt, scanGroups, packingListLines, cartonPallet, excelDate, pickFromLines, pickProgress, currentStock, stockByLocation, rackOf, locLabel, cartonLedger, stockDataRows, STOCK_DATA_HEADER, textToLines, linesToTable, docNum, parseDims, docPO, pickSuggest, pickPlan, docSupplier, docNumber, qrInRows, STOCK_IN_HEADER, looseLines, closestCode, supplierStickerRows, supplierEmail, shelfCount, expandLocs, locParts, openingSort, openingChecks, recKind, moveCarton, shelvesAlreadyStocked, qtyText, mergeUnits, scanDecision, returnRoom, UNITS, dependants, checkScans } from '../src/model.js';
+  import { split, notation, packingRows, totals, movementBlocks, recordCartons, fmtWO, validate, handNotation, perCartonNotation, receiptState, hasReceipt, scanGroups, packingListLines, cartonPallet, excelDate, pickFromLines, pickProgress, currentStock, stockByLocation, rackOf, locLabel, cartonLedger, stockDataRows, STOCK_DATA_HEADER, textToLines, linesToTable, docNum, parseDims, docPO, pickSuggest, pickPlan, docSupplier, docNumber, qrInRows, STOCK_IN_HEADER, looseLines, closestCode, supplierStickerRows, supplierEmail, shelfCount, expandLocs, locParts, openingSort, openingChecks, recKind, moveCarton, shelvesAlreadyStocked, qtyText, mergeUnits, scanDecision, returnRoom, UNITS, dependants, checkScans, historyProblems } from '../src/model.js';
   import { incrementDocNo, norm, num } from '../src/util.js';
   import { parseScan, cartonPayload, locationPayload } from '../src/qr.js';
   import { DEFAULT_SETTINGS } from '../src/store.js';
@@ -430,6 +430,36 @@
     eq('#43 an ID with extra letters after it is refused', parseScan('ILP:ABCDEFGH-1-1XYZ'), null);
     // #13 put away: cartons only after a shelf
     eq('#13 put away: scan the shelf first', scanDecision({ type: 'putaway', toWh: 'PACK', loc: '', scans: [] }, card(1), at(C(1))).why, 'noShelf');
+    // ── ChatGPT round 2 counterexamples (synthetic data) ──
+    // 1. #17 / #19 reversal and edit: the issue cannot be reduced below what came back, equal times included
+    const all1 = [R, iss1, ret1];
+    eq('r2-1: issue edited from 30 to 10 under a return of 30 → the return no longer adds up', historyProblems([R, { ...iss1, scans: [{ ...iss1.scans[0], qty: 10 }] }, ret1], 'ACCIS001', all1).map((p) => p.rec.id), ['ACCRT001']);
+    const issEq = { ...iss1, date: ret1.date, createdAt: ret1.createdAt };
+    eq('r2-1: same date and time, voiding the issue → the return no longer adds up', historyProblems([R, { ...issEq, status: 'void' }, ret1], 'ACCIS001', [R, issEq, ret1]).map((p) => p.rec.id), ['ACCRT001']);
+    eq('r2-1 control: voiding the return itself is fine', historyProblems([R, iss1, { ...ret1, status: 'void' }], 'ACCRT001', all1), []);
+    // 2. #19 warehouse link: issued from PACK under GR1, rest moved to FR, "return" to FR → nothing can come back there
+    const issG = { id: 'R2IS0001', type: 'transfer', issue: true, reqNo: 'GR1', fromWh: 'PACK', toWh: 'PRO', date: '2026-12-02', createdAt: 2, status: 'active', scans: [{ cid: C(1), code: 'ITEM1', qty: 30, full: 100 }] };
+    const trFR = { id: 'R2TR0001', type: 'transfer', fromWh: 'PACK', toWh: 'FR', date: '2026-12-03', createdAt: 3, status: 'active', scans: [{ cid: C(1), code: 'ITEM1' }] };
+    eq('r2-2: return to FR of pieces issued from PACK → room 0', returnRoom([R, issG, trFR], C(1), 'FR', 'PRO', null, 'GR1').room, 0);
+    eq('r2-2 control: back to PACK under GR1 → 30', returnRoom([R, issG], C(1), 'PACK', 'PRO', null, 'GR1').room, 30);
+    eq('r2-2: under another GR → 0', returnRoom([R, issG], C(1), 'PACK', 'PRO', null, 'GR2').room, 0);
+    eq('r2-2: an issue must go to Production', validate({ type: 'transfer', issue: true, reqNo: 'GR1', docNo: 'X1', date: '2026-12-02', fromWh: 'PACK', toWh: 'FR', scans: [{ cid: C(1), code: 'ITEM1', qty: 1, full: 100 }] }, { whCodes: ['PACK', 'FR', 'PRO'] }).some((e) => /Production/.test(e)), true);
+    // 3. #5 / #6 / #15 quantity and identity
+    eq('r2-3: a scan of 0.0001 is refused', validate({ ...shipQ(0.0001), docNo: 'I3' }).some((e) => /3 decimals/.test(e)), true);
+    eq('r2-3: 2999.999 at 3000 per carton = one odd carton of 2999.999', split(2999.999, 3000), { full: 0, partial: 2999.999, count: 1 });
+    eq('r2-3 control: 3000 at 3000 = one full carton', split(3000, 3000), { full: 1, partial: 0, count: 1 });
+    eq('r2-3: line changed from ITEM1 to ITEMY behind the scan → refused', checkScans({ type: 'shipment', fromWh: 'PACK', scans: [{ cid: C(1), code: 'ITEM1', qty: 40, full: 100 }] }, currentStock([{ ...R, lines: [{ ...R.lines[0], code: 'ITEMY' }] }])).some((e) => /scanned as ITEM1/.test(e)), true);
+    // 4. #38 / #43 boundaries
+    eq('r2-4: a count in warehouse ZZZ is refused', validate({ type: 'putaway', count: true, toWh: 'ZZZ', loc: 'A0101', docNo: 'C1', date: '2026-12-02', scans: [] }, { count: true, whCodes: ['PACK'] }).some((e) => /Unknown warehouse/.test(e)), true);
+    eq('r2-4: ILP:ABCDEFGH-1-1-2 is not read as a carton', parseScan('ILP:ABCDEFGH-1-1-2')?.cartonId, undefined);
+    eq('r2-4 control: link and scanner-gun payloads still read', [parseScan('https://x.github.io/app/#/c/ABCDEFGH-1-1')?.cartonId, parseScan('ABCDEFGH-1-2\tITEM1\t100')?.cartonId], ['ABCDEFGH-1-1', 'ABCDEFGH-1-2']);
+    // N1: replacing the lines of a saved opening under a shipment → the shipment no longer adds up
+    const sh40b = shipQ(40);
+    eq('N1: lines renumbered under a shipment → blocked', historyProblems([{ ...R, lines: [{ ...R.lines[0], ln: 2 }] }, sh40b], 'REVIN001', [R, sh40b]).map((p) => p.rec.id), ['REVSH001']);
+    eq('N1: quantity cut below what was shipped → blocked', historyProblems([{ ...R, lines: [{ ...R.lines[0], qty: 30 }] }, shipQ(40)], 'REVIN001', [R, shipQ(40)]).length, 1);
+    // N4: the plan for a 200 request where carton 2 replaced carton 1: one more carton from stock, no shortage
+    const plan4 = pickPlan({ fromWh: 'PACK', pick: [{ code: 'ITEM1', qty: 200 }], scans: [{ cid: C(2), code: 'ITEM1', qty: 100, full: 100 }] }, currentStock([R]));
+    eq('N4: one plan: 100 more from stock, nothing short', [plan4.rows.reduce((a, g) => a + g.qty, 0), plan4.short.length], [100, 0]);
   }
 
   out.insertAdjacentHTML('afterbegin', `<h2 class="${failed ? 'fail' : 'pass'}">${failed ? `${failed} failed, ${passed} passed` : `All ${passed} tests passed`}</h2>`);

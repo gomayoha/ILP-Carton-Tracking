@@ -2,7 +2,7 @@
 
 import { html, useState, useRef } from '../../vendor/preact-htm.js';
 import { tr } from '../i18n.js';
-import { useStore, getRecord, findCarton, voidRecord, restoreRecord, deleteRecord, recordsUsingCartonsOf, markPrinted, toast, docNoTaken, confirmReceipt, clearReceipt } from '../store.js';
+import { useStore, getRecord, findCarton, voidRecord, restoreRecord, deleteRecord, recordsUsingCartonsOf, statusProblems, markPrinted, toast, docNoTaken, confirmReceipt, clearReceipt } from '../store.js';
 import { Icon, Btn, Chip, PageHead, Confirm, Empty, Modal, Field, Input } from '../components.js';
 import { CountResult } from './record-form.js';
 import { typeName, totals, recordCartons, scanGroups, notation, unitLabel, fmtWO, packingRows, movementBlocks, warehouse, hasReceipt, receiptState, expectedCartonIds, pickProgress, supplierStickerRows, supplierEmail, currentStock, qtyText } from '../model.js';
@@ -23,7 +23,9 @@ function ReceiptModal({ rec, onClose }) {
   // Kept with the scans: how they were taken ("mark all"), the reason and who (review R1). Only IDs that
   // belong to this record now are kept (its lines may have changed since, review R3).
   const keep = `ilp.receipt.${rec.id}`;
-  const draft = (() => { try { const d = JSON.parse(localStorage.getItem(keep) || 'null'); return Array.isArray(d) ? { ids: d } : d || {}; } catch { return {}; } })();
+  // A draft in the older list-only format cannot say whether cartons were scanned or "marked all": it is
+  // not used, the cartons are scanned again (review N5).
+  const draft = (() => { try { const d = JSON.parse(localStorage.getItem(keep) || 'null'); return Array.isArray(d) ? {} : d || {}; } catch { return {}; } })();
   const [ids, setIds] = useState(() => new Set([...(rec.receipt?.ids || []), ...(draft.ids || [])].filter((id) => expected.includes(id))));
   const idsRef = useRef(ids);
   const [bulk, setBulk] = useState(!!(rec.receipt?.markedAll || draft.bulk));
@@ -92,6 +94,13 @@ function SupplierModal({ rec, cartons, device, whName, onClose }) {
     </div>
     <p class="muted small">${tr('Attach the PDF, add your name and send it in the same email thread as the PO.', 'Đính kèm file PDF, ký tên và gửi trong cùng luồng email với PO.')}</p>
   </${Modal}>`;
+}
+
+// Records that would break if this one were voided / restored: they use its cartons, or their quantities
+// would stop balancing (review #17, #19). Shown by document number.
+function blockers(id, status) {
+  const recs = [...recordsUsingCartonsOf(id), ...statusProblems(id, status).map((p) => p.rec)];
+  return [...new Map(recs.map((r) => [r.id, r])).values()];
 }
 
 export function RecordView({ id }) {
@@ -186,8 +195,8 @@ export function RecordView({ id }) {
       ${!voided && html`<a class="btn secondary" href=${'#/r/' + rec.id + '/edit'}><${Icon} name="edit" /><span>${tr('Edit', 'Sửa')}</span></a>`}
       <a class="btn secondary" href=${'#/new/' + (rec.count ? 'count' : isOpen ? 'opening' : rec.issue ? 'issue' : rec.ret ? 'return' : rec.type) + '?copy=' + rec.id}><${Icon} name="copy" /><span>${tr('Copy as new', 'Sao chép thành mới')}</span></a>
       ${voided
-        ? html`<${Btn} icon="undo" onClick=${() => { const dep = recordsUsingCartonsOf(rec.id); if (dep.length) { toast(tr(`Cannot restore: ${dep.map((r) => r.docNo).join(', ')} used these cartons since. Void that first, or keep this one void.`, `Không khôi phục được: ${dep.map((r) => r.docNo).join(', ')} đã dùng các thùng này sau đó. Hủy phiếu đó trước, hoặc giữ phiếu này ở trạng thái hủy.`), 'bad', 8000); return; } restoreRecord(rec.id); }}>${tr('Restore', 'Khôi phục')}</${Btn}>`
-        : html`<${Btn} kind="danger-ghost" icon="ban" onClick=${() => { const dep = recordsUsingCartonsOf(rec.id); if (dep.length) { toast(tr(`Cannot void: ${dep.map((r) => r.docNo).join(', ')} scanned cartons from this record. Void those first.`, `Không hủy được: ${dep.map((r) => r.docNo).join(', ')} đã quét thùng của phiếu này. Hãy hủy các phiếu đó trước.`), 'bad', 8000); return; } setConfirm('void'); }}>${tr('Void', 'Hủy phiếu')}</${Btn}>`}
+        ? html`<${Btn} icon="undo" onClick=${() => { const dep = blockers(rec.id, 'active'); if (dep.length) { toast(tr(`Cannot restore: ${dep.map((r) => r.docNo).join(', ')} used these cartons since. Void that first, or keep this one void.`, `Không khôi phục được: ${dep.map((r) => r.docNo).join(', ')} đã dùng các thùng này sau đó. Hủy phiếu đó trước, hoặc giữ phiếu này ở trạng thái hủy.`), 'bad', 8000); return; } restoreRecord(rec.id); }}>${tr('Restore', 'Khôi phục')}</${Btn}>`
+        : html`<${Btn} kind="danger-ghost" icon="ban" onClick=${() => { const dep = blockers(rec.id, 'void'); if (dep.length) { toast(tr(`Cannot void: ${dep.map((r) => r.docNo).join(', ')} scanned cartons from this record. Void those first.`, `Không hủy được: ${dep.map((r) => r.docNo).join(', ')} đã quét thùng của phiếu này. Hãy hủy các phiếu đó trước.`), 'bad', 8000); return; } setConfirm('void'); }}>${tr('Void', 'Hủy phiếu')}</${Btn}>`}
       ${/* Delete only a voided record nothing depends on (review #17); everything else is voided, never erased. */ ''}
       ${voided && !recordsUsingCartonsOf(rec.id).length && html`<${Btn} kind="danger-ghost" icon="trash" onClick=${() => setConfirm('delete')}>${tr('Delete permanently', 'Xóa hẳn')}</${Btn}>`}
     </div>

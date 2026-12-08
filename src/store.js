@@ -3,7 +3,8 @@
 import { useLayoutEffect, useState } from '../vendor/preact-htm.js';
 import { FIREBASE_CONFIG } from './config.js';
 import { newId, norm, num, clean, incrementDocNo, today } from './util.js';
-import { recordCartons, findCartonInRecord, split, currentStock, dependants } from './model.js';
+import { recordCartons, findCartonInRecord, split, currentStock, dependants, historyProblems, recheckRecord } from './model.js';
+import { tr } from './i18n.js';
 
 // Practice mode: open the app with ?practice=1 and this device runs on its own copy, saved only in
 // this browser, so rehearsals never touch the shared database. ?practice=0 (or the button) leaves it.
@@ -261,6 +262,7 @@ export function newRecord(type) {
   if (type === 'shipment') {
     const w = (state.settings.warehouses || []).find((x) => x.code === rec.fromWh) || GROUP_WAREHOUSES.find((x) => x.code === rec.fromWh);
     if (rec.fromWh && w && w.country === 'Vietnam') rec.origin = state.settings.origin || 'VIETNAM';
+    rec.originAuto = true; // filled by the app, not typed: may change with the warehouse (review #53)
   }
   return rec;
 }
@@ -269,36 +271,52 @@ function historyEntry(action, extra = {}) {
   return { at: Date.now(), action, device: state.device.deviceName || '', ...extra };
 }
 
-export function saveRecord(rec, action = 'edited') {
+// Fields an edit never sends: they have their own small updates (receipt, print counts, void / restore), or
+// never change (review #18).
+const NOT_EDITED = ['receipt', 'printed', 'history', 'status', 'voidReason', 'voidedAt', 'lastPrintedAt', 'updatedAt', 'rev', 'updatedAtClient', 'createdAt', 'id', 'type', 'deleted', 'deletedAt'];
+const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
+// New record: saved whole. Edit: `base` = the record as it was when the form was opened. Only the fields the
+// user changed since then are applied, on top of the LATEST copy (another phone may have changed other
+// fields meanwhile, review N3). If another phone changed one of the same fields, or voided the record, the
+// edit is refused with an error instead of overwriting.
+export function saveRecord(rec, action = 'edited', { base } = {}) {
   const now = Date.now();
   const prev = state.records.get(rec.id);
-  const out = {
-    ...rec,
-    docNo: clean(rec.docNo),
-    createdAt: rec.createdAt || now,
-    updatedAtClient: now,
-    rev: (prev?.rev || 0) + 1,
-    history: [...(rec.history || []), historyEntry(prev ? action : 'created')].slice(-50),
-  };
+  if (!prev) {
+    const out = { ...rec, docNo: clean(rec.docNo), createdAt: rec.createdAt || now, updatedAtClient: now, rev: 1, history: [...(rec.history || []), historyEntry('created')].slice(-50) };
+    state.records.set(out.id, out);
+    emit();
+    backend.saveRecord(out).catch((e) => toast(`Sync error: ${e.message || e}`, 'bad', 6000));
+    learnFromRecord(out);
+    return out;
+  }
+  if (prev.status === 'void' || prev.deleted) throw new Error(tr('This record was voided on another phone. Your change was NOT saved.', 'Chứng từ này đã bị hủy trên máy khác. Thay đổi của bạn CHƯA được lưu.'));
+  const from = base || prev;
+  const changed = {};
+  const clash = [];
+  for (const k of new Set([...Object.keys(rec), ...Object.keys(from)])) {
+    if (NOT_EDITED.includes(k) || same(rec[k], from[k])) continue;
+    if (base && !same(prev[k], from[k]) && !same(prev[k], rec[k])) clash.push(k);
+    changed[k] = k === 'docNo' ? clean(rec[k]) : rec[k] ?? null;
+  }
+  if (clash.length) throw new Error(tr(`Someone changed the same part of this record on another phone (${clash.join(', ')}). Your change was NOT saved: close, open the record again and redo it.`, `Có người đã sửa cùng phần này trên máy khác (${clash.join(', ')}). Thay đổi của bạn CHƯA được lưu: đóng, mở lại chứng từ và làm lại.`));
+  const h = historyEntry(action);
+  const out = { ...prev, ...changed, rev: (prev.rev || 0) + 1, updatedAtClient: now, history: [...(prev.history || []), h].slice(-50) };
   state.records.set(out.id, out);
   emit();
-  // An edit never sends the receipt or the print counts: those are changed only by their own small
-  // updates, so an edit from a phone with an older copy cannot erase them (review #18).
-  // The history gets only the new line added, for the same reason.
-  // Void / restore and the last-print time have their own small updates too: an edit never sends them,
-  // so an edit from an older copy cannot bring a voided record back (review #18).
-  // Only the fields this edit really changed are sent, so an edit made on an older copy cannot put back
-  // values another phone changed since (received by, remarks…). A removed field is sent as null.
-  if (prev) {
-    const { receipt, printed, history, status, voidReason, voidedAt, lastPrintedAt, ...rest } = out;
-    const changed = { id: out.id, rev: out.rev, updatedAtClient: out.updatedAtClient };
-    for (const k of new Set([...Object.keys(rest), ...Object.keys(prev)])) {
-      if (['receipt', 'printed', 'history', 'status', 'voidReason', 'voidedAt', 'lastPrintedAt', 'updatedAt', 'rev', 'updatedAtClient'].includes(k)) continue;
-      if (JSON.stringify(rest[k] ?? null) !== JSON.stringify(prev[k] ?? null)) changed[k] = rest[k] ?? null;
-    }
-    backend.patchRecord(out.id, changed, { push: history[history.length - 1] }).catch((e) => toast(`Sync error: ${e.message || e}`, 'bad', 6000)); }
-  else backend.saveRecord(out).catch((e) => toast(`Sync error: ${e.message || e}`, 'bad', 6000));
+  backend.patchRecord(out.id, { ...changed, rev: out.rev, updatedAtClient: now }, { push: h }).catch((e) => toast(`Sync error: ${e.message || e}`, 'bad', 6000));
   if (action !== 'voided' && action !== 'printed') learnFromRecord(out);
+  return out;
+}
+
+// What would stop balancing if this record were voided / restored (review #17, #19): other records that
+// touch the same cartons are replayed with the change. Returns [{ rec, errors }].
+export function statusProblems(id, status) {
+  const all = [...state.records.values()];
+  const next = all.map((r) => (r.id === id ? { ...r, status } : r));
+  const out = historyProblems(next, id, all);
+  if (status === 'active') { const me = next.find((r) => r.id === id); const own = recheckRecord(me, next); if (own.length) out.unshift({ rec: me, errors: own }); }
   return out;
 }
 

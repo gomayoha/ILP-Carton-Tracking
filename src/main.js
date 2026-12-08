@@ -121,6 +121,7 @@ function App() {
         </div>
       </div>
     </nav>
+    ${s.mode === 'cloud' && s.sync.error && s.sync.error !== 'permission' && html`<div class="banner bad shell"><${Icon} name="alert" />${tr(`The server refused a change (${s.sync.error}). It is NOT in the shared database. Write down what you saved last and tell the office.`, `Máy chủ từ chối một thay đổi (${s.sync.error}). Thay đổi này CHƯA có trong cơ sở dữ liệu chung. Ghi lại thao tác vừa lưu và báo văn phòng.`)}</div>`}
     ${s.mode === 'cloud' && s.sync.error === 'permission' && html`<div class="banner bad shell"><${Icon} name="alert" />${tr('The database refused access. Check the Firestore rules (see docs/SETUP.md) or sign in again.', 'Cơ sở dữ liệu từ chối truy cập. Kiểm tra Firestore rules (xem docs/SETUP.md) hoặc đăng nhập lại.')}</div>`}
     <main id="main" class="shell" tabindex="-1">${view}</main>
     <nav class="bottombar" aria-label=${tr('Main', 'Chính')}>

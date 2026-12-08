@@ -92,7 +92,7 @@ async function deltaListen(name, cb, trackStatus) {
   fs.onSnapshot(q, { includeMetadataChanges: true }, (snap) => {
     const list = snap.docChanges().filter((c) => c.type !== 'removed').map((c) => ({ id: c.doc.id, data: plain(c.doc.data()) }));
     if (list.length) cb(list);
-    if (trackStatus) hooks.onStatus({ synced: !snap.metadata.fromCache, error: null });
+    if (trackStatus) hooks.onStatus({ synced: !snap.metadata.fromCache });
   }, onErr);
 }
 
@@ -138,7 +138,7 @@ function track(promise) {
   hooks.onStatus({ pending });
   if (db) watchQueue();
   return promise.then(
-    (v) => { pending -= 1; hooks.onStatus({ pending, error: null }); return v; },
+    (v) => { pending -= 1; hooks.onStatus({ pending }); return v; }, // a failure stays shown (review #9)
     (e) => { pending -= 1; hooks.onStatus({ pending }); onErr(e); throw e; },
   );
 }

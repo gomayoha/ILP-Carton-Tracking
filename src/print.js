@@ -256,7 +256,8 @@ export function packingListHTML(rec) {
 // One row per shelf + item, each item oldest stock-in date first (FIFO); a tick box per row and a short list.
 
 export function pickListData(rec) {
-  return pickPlan(rec, currentStock([...state.records.values()]));
+  // Stock without this record, the same as the phone screen (review N4).
+  return pickPlan(rec, currentStock([...state.records.values()].filter((r) => r.id !== rec.id)));
 }
 
 export function pickListHTML(rec) {

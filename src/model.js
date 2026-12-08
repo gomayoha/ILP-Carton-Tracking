@@ -69,8 +69,11 @@ export function fmtWO(wo) {
 export function split(qty, ppc) {
   qty = num(qty); ppc = num(ppc);
   if (!(qty > 0) || !(ppc > 0)) return { full: 0, partial: 0, count: 0 };
-  const full = Math.floor(round(qty / ppc, 6));
-  const partial = round(qty - full * ppc, 3);
+  // Whole thousandths, so 2999.999 at 3000 per carton is one odd carton of 2999.999, never a full one (review #15).
+  const Q = Math.round(qty * 1000), P = Math.round(ppc * 1000);
+  if (!(P > 0)) return { full: 0, partial: 0, count: 0 };
+  const full = Math.floor(Q / P);
+  const partial = (Q - full * P) / 1000;
   return { full, partial, count: full + (partial > 0 ? 1 : 0) };
 }
 
@@ -421,6 +424,11 @@ export function validate(rec, { docNoTaken, count, whCodes } = {}) {
   if (clean(rec.docNo) && docNoTaken) req(!docNoTaken, `Number ${rec.docNo} is already used by another ${typeShort(rec.type).toLowerCase()}.`, `Số ${rec.docNo} đã được dùng cho phiếu khác.`);
   req(rec.date, 'Date is required.', 'Cần nhập ngày.');
   if (rec.type === 'shipment') req(clean(rec.customer), 'Customer is required.', 'Cần nhập khách hàng.');
+  // Only warehouses the group really has (review #38), for every kind of record.
+  if (whCodes) for (const w of [rec.fromWh, rec.toWh]) if (w && !whCodes.includes(w)) errors.push(tr(`Unknown warehouse "${w}".`, `Kho "${w}" không tồn tại.`));
+  // Raw materials always go to Production and come back from it (review #38).
+  if (rec.issue) req(rec.toWh === 'PRO', 'Raw materials are issued to Production (PRO).', 'Nguyên vật liệu chỉ xuất cho sản xuất (PRO).');
+  if (rec.ret) req(rec.fromWh === 'PRO', 'Leftovers come back from Production (PRO).', 'Hàng thừa chỉ trả về từ sản xuất (PRO).');
   if (rec.type === 'putaway') {
     req(normLoc(rec.loc), 'Location is required.', 'Cần nhập vị trí.');
     req(rec.toWh, 'Warehouse is required.', 'Cần chọn kho.');
@@ -436,13 +444,12 @@ export function validate(rec, { docNoTaken, count, whCodes } = {}) {
     req(rec.fromWh && rec.toWh, 'Choose both warehouses (from and to).', 'Cần chọn cả kho đi và kho đến.');
     req(rec.fromWh !== rec.toWh, 'From and To must be different.', 'Nơi giao và nơi nhận phải khác nhau.');
   }
-  // Only warehouses the group really has (review #38).
-  if (whCodes) for (const w of [rec.fromWh, rec.toWh]) if (w && !whCodes.includes(w)) errors.push(tr(`Unknown warehouse "${w}".`, `Kho "${w}" không tồn tại.`));
   // A carton taken out with a quantity of 0 (field left empty) takes nothing; ask for the real amount (review #5).
   if (rec.type === 'shipment' || rec.issue || rec.ret) {
     for (const s of rec.scans || []) {
       if (s.qty === undefined || s.qty === null) continue; // old scans: whole carton
       if (!(num(s.qty) > 0)) errors.push(tr(`Carton ${s.cid}: enter the quantity (more than 0), or remove the scan.`, `Thùng ${s.cid}: nhập số lượng (lớn hơn 0), hoặc xóa thùng đã quét.`));
+      else if (Math.abs(round(num(s.qty), 3) - num(s.qty)) > 1e-9) errors.push(tr(`Carton ${s.cid}: use at most 3 decimals.`, `Thùng ${s.cid}: tối đa 3 chữ số thập phân.`));
       else if (num(s.full) > 0 && num(s.qty) > num(s.full)) errors.push(tr(`Carton ${s.cid}: ${s.qty} is more than it can take (${s.full}).`, `Thùng ${s.cid}: ${s.qty} nhiều hơn mức cho phép (${s.full}).`));
     }
   }
@@ -750,11 +757,15 @@ export function checkScans(rec, stock, { rooms = {} } = {}) {
     const q = s.qty === undefined || s.qty === null ? (c ? num(c.qty) : 0) : num(s.qty);
     got.set(s.code, round((got.get(s.code) || 0) + q, 3));
     if (rec.ret) {
+      if (c && s.code && c.code !== s.code) err(`Carton ${s.cid} was scanned as ${s.code} but is now ${c.code}. Scan it again.`, `Thùng ${s.cid} được quét là ${s.code} nhưng nay là ${c.code}. Hãy quét lại.`);
       if (!c) err(`Carton ${s.cid} is not known as given to Production.`, `Thùng ${s.cid} không có trong hàng đã giao sản xuất.`);
       else if (q > num(rooms[s.cid] ?? 0)) err(`Carton ${s.cid}: at most ${fmtQ(rooms[s.cid] ?? 0)} can come back.`, `Thùng ${s.cid}: tối đa ${fmtQ(rooms[s.cid] ?? 0)} được trả về.`);
       continue;
     }
     if (!c || c.used) { err(`Carton ${s.cid} is not in stock any more.`, `Thùng ${s.cid} không còn trong kho.`); continue; }
+    // The carton must still be the item it was scanned as (its line may have been changed since, review #6).
+    if (s.code && c.code !== s.code) err(`Carton ${s.cid} was scanned as ${s.code} but is now ${c.code}. Scan it again.`, `Thùng ${s.cid} được quét là ${s.code} nhưng nay là ${c.code}. Hãy quét lại.`);
+    else if (s.unit && c.unit && s.unit !== c.unit) err(`Carton ${s.cid}: the unit changed (${s.unit} → ${c.unit}). Scan it again.`, `Thùng ${s.cid}: đơn vị đã đổi (${s.unit} → ${c.unit}). Hãy quét lại.`);
     const where = rec.type === 'putaway' ? rec.toWh : rec.fromWh;
     if (where && c.wh !== where) err(`Carton ${s.cid} is in ${c.wh}, not ${where}. Remove it or change the warehouse back.`, `Thùng ${s.cid} đang ở kho ${c.wh}, không phải ${where}. Xóa thùng hoặc đổi lại kho.`);
     if (rec.type !== 'putaway' && q > num(c.qty)) err(`Carton ${s.cid}: ${fmtQ(q)} taken but only ${fmtQ(c.qty)} in it.`, `Thùng ${s.cid}: lấy ${fmtQ(q)} nhưng chỉ còn ${fmtQ(c.qty)}.`);
@@ -773,21 +784,55 @@ const fmtQ = (v) => String(round(num(v), 3));
 // Leftovers back from Production (review #19). A unit used up at Production comes back with at most what
 // it had. A unit still on its shelf can only get back the loose pieces given out from it under a GR and
 // not returned yet; nothing else (e.g. pieces shipped to a customer) can come back this way.
-export function returnRoom(records, cid, toWh, fromWh = 'PRO', stockWithUsed = null) {
+export function returnRoom(records, cid, toWh, fromWh = 'PRO', stockWithUsed = null, reqNo = '') {
   const now = (stockWithUsed || currentStock(records, { withUsed: true })).find((c) => c.cid === cid);
   if (!now) return { room: 0, onShelf: false, now: null };
-  if (now.used || now.wh === fromWh) return { room: num(now.qty), onShelf: false, now }; // at Production
+  const gr = clean(reqNo).toUpperCase();
+  const sameGr = (r) => !gr || clean(r.reqNo).toUpperCase() === gr;
+  if (now.used || now.wh === fromWh) {
+    // At Production: it goes back only to the warehouse it was issued from, under its own GR (review #19).
+    const iss = now.used && records.find((r) => r.id === now.used.recId);
+    if (iss && (iss.fromWh !== toWh || !sameGr(iss))) return { room: 0, onShelf: false, now };
+    return { room: num(now.qty), onShelf: false, now };
+  }
   if (now.wh !== toWh) return { room: 0, onShelf: false, now }; // in some other warehouse: not a leftover
+  // Still on its shelf: only pieces given out FROM THIS warehouse (and this GR) and not back yet.
   let out = 0;
   for (const r of records) {
     if (r.status === 'void' || r.deleted || r.type !== 'transfer') continue;
     for (const s of r.scans || []) {
       if (s.cid !== cid) continue;
-      if (r.issue && num(s.full) > 0 && num(s.qty) < num(s.full)) out += num(s.qty);
-      if (r.ret && s.onShelf) out -= num(s.qty);
+      if (r.issue && r.fromWh === toWh && sameGr(r) && num(s.full) > 0 && num(s.qty) < num(s.full)) out += num(s.qty);
+      if (r.ret && r.toWh === toWh && sameGr(r) && s.onShelf) out -= num(s.qty);
     }
   }
   return { room: Math.max(0, round(out, 3)), onShelf: true, now };
+}
+
+// After any change (save, edit, void, restore), every OTHER record that touches the same cartons must still
+// balance against what happened before it (review #17, #19, N1). `records` = the full set as it would be
+// after the change. Each such record is checked with checkScans against the stock of the records not after it.
+export function recheckRecord(D, records) {
+  const before = records.filter((r) => r.id !== D.id && recOrder(r, D) <= 0);
+  const stock = currentStock(before, { withUsed: !!D.ret });
+  const rooms = {};
+  if (D.ret) for (const s of D.scans || []) rooms[s.cid] = returnRoom(before, s.cid, D.toWh, D.fromWh, stock, D.reqNo).room;
+  return checkScans(D, stock, { rooms });
+}
+
+// Records whose scans would stop balancing because of the change to record `id`. Problems those records
+// already had before the change (`oldRecords`) are not blamed on it.
+export function historyProblems(records, id, oldRecords = null) {
+  const me = records.find((r) => r.id === id) || (oldRecords || []).find((r) => r.id === id);
+  const cids = new Set([...(me?.scans || []), ...((oldRecords || []).find((r) => r.id === id)?.scans || [])].map((s) => s.cid));
+  const touches = (r) => (r.scans || []).some((s) => s.from === id || String(s.cid).startsWith(id + '-') || cids.has(s.cid));
+  const out = [];
+  for (const D of records.filter((r) => r.id !== id && r.status !== 'void' && !r.deleted && touches(r)).sort(recOrder)) {
+    let errs = recheckRecord(D, records);
+    if (errs.length && oldRecords) { const was = new Set(recheckRecord(D, oldRecords)); errs = errs.filter((e) => !was.has(e)); }
+    if (errs.length) out.push({ rec: D, errors: errs });
+  }
+  return out;
 }
 
 // Natural order for locations: A.1.2 < A.1.10 < A.2.1 < B.1.1; cartons without a location last.

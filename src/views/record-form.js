@@ -4,7 +4,7 @@ import { html, useState, useEffect, useRef } from '../../vendor/preact-htm.js';
 import { tr } from '../i18n.js';
 import { useStore, getRecord, newRecord, saveRecord, docNoTaken, nextDocNo, findCarton, cartonLocation, toast, state, PRACTICE } from '../store.js';
 import { Icon, Btn, Field, Input, NumInput, Select, ItemPicker, WhSelect, PageHead, Modal, Chip } from '../components.js';
-import { UNITS, FSC, perCartonNotation, handNotation, split, notation, totals, validate, typeName, scanGroups, unitLabel, recordCartons, pickFromLines, pickProgress, pickSuggest, currentStock, locLabel, closestCode, shelfCount, qtyText, openingSort, openingChecks, shelvesAlreadyStocked, OPENING_SUPPLIER, scanDecision, returnRoom, checkScans } from '../model.js';
+import { UNITS, FSC, perCartonNotation, handNotation, split, notation, totals, validate, typeName, scanGroups, unitLabel, recordCartons, pickFromLines, pickProgress, pickSuggest, currentStock, locLabel, closestCode, shelfCount, qtyText, openingSort, openingChecks, shelvesAlreadyStocked, OPENING_SUPPLIER, scanDecision, returnRoom, checkScans, historyProblems, pickPlan } from '../model.js';
 import { num, round, fmtNum, fmtDec, newId, today, clean, go, normLoc } from '../util.js';
 import { parseScan } from '../qr.js';
 import { Scanner, feedback } from './scanner.js';
@@ -260,6 +260,9 @@ function ImportPackingList({ rec, setRec }) {
     const file = e.target.files && e.target.files[0];
     e.target.value = '';
     if (!file) return;
+    // A saved opening keeps its lines: their stickers may already be on cartons, and the line number is
+    // part of every QR (review N1). More stock = a new opening record.
+    if (rec.opening && state.records.has(rec.id)) { setResult({ lines: [], warnings: [tr('This opening stock is already saved: its stickers may already be on the cartons, so a new sheet cannot replace it. Upload the new sheet as a new "Label existing stock" record.', 'Tồn đầu kỳ này đã lưu: nhãn có thể đã dán lên thùng, nên không thể thay bằng file mới. Hãy tải file mới thành một phiếu "Dán nhãn hàng tồn" mới.')] }); return; }
     setBusy(true);
     try {
       const keep = rec.lines.filter((l) => clean(l.code) || num(l.qty) > 0);
@@ -322,7 +325,7 @@ function ImportPackingList({ rec, setRec }) {
 
 // ── Opening stock: what to fix before printing ──────────────────────────────
 // The "I checked" approval belongs to exactly this warehouse and these lines; any change cancels it (review R5).
-const openingSig = (r) => JSON.stringify([r.toWh, (r.lines || []).map((l) => [clean(l.code).toUpperCase(), num(l.qty), num(l.ppc), normLoc(l.location)])]);
+const openingSig = (r, dup) => JSON.stringify([r.toWh, (r.lines || []).filter((l) => clean(l.code) || num(l.qty) > 0).map((l) => [clean(l.code).toUpperCase(), num(l.qty), num(l.ppc), l.unit || '', normLoc(l.location)]), (dup || []).map((d) => [d.loc, d.cartons])]);
 function OpeningPanel({ rec, setRec }) {
   const st = useStore();
   const c = openingChecks(rec.lines);
@@ -334,7 +337,7 @@ function OpeningPanel({ rec, setRec }) {
     c.noDate.length && tr(`No stock-in date for ${list(c.noDate)}: FIFO will treat them as received on ${rec.date}. Add the original date if you know it.`, `Chưa có ngày nhập kho cho ${list(c.noDate)}: FIFO sẽ xem như nhập ngày ${rec.date}. Thêm ngày gốc nếu biết.`),
     c.noPpc.length && tr(`No pcs per carton for ${list(c.noPpc)}: enter it below, or no stickers print for them.`, `Chưa có SL/thùng cho ${list(c.noPpc)}: nhập bên dưới, nếu không sẽ không in nhãn.`),
     dup.length && html`${tr(`Already in the system: ${list(dup.map((d) => `${d.loc} (${d.cartons} ctn)`))}. If this sheet was uploaded before, do not save it again (the stock would count twice). Saving is blocked until you confirm:`, `Đã có trong hệ thống: ${list(dup.map((d) => `${d.loc} (${d.cartons} thùng)`))}. Nếu file này đã tải lên trước đó, đừng lưu lại (tồn kho sẽ bị tính hai lần). Chỉ lưu được sau khi xác nhận:`)}
-      <label class="check"><input type="checkbox" checked=${rec.dupOk === openingSig(rec)} onChange=${(e) => setRec({ ...rec, dupOk: e.target.checked ? openingSig(rec) : '' })} /> ${tr('I checked: these cartons are really on those shelves as well (not the same stock twice).', 'Tôi đã kiểm tra: các thùng này thật sự cũng ở trên các kệ đó (không phải tính hai lần).')}</label>`,
+      <label class="check"><input type="checkbox" checked=${rec.dupOk === openingSig(rec, dup)} onChange=${(e) => setRec({ ...rec, dupOk: e.target.checked ? openingSig(rec, dup) : '' })} /> ${tr('I checked: these cartons are really on those shelves as well (not the same stock twice).', 'Tôi đã kiểm tra: các thùng này thật sự cũng ở trên các kệ đó (không phải tính hai lần).')}</label>`,
     c.tooBig && tr(`${fmtNum(c.cartons)} cartons is too many for one record (limit about 3,000). Split the sheet: one upload per rack.`, `${fmtNum(c.cartons)} thùng là quá nhiều cho một phiếu (tối đa khoảng 3.000). Chia file: mỗi dãy kệ tải một lần.`),
   ].filter(Boolean);
   return html`<div class=${'card count-panel opening-panel'}>
@@ -377,8 +380,15 @@ function PickList({ rec, setRec }) {
     setBusy(false);
   };
   const pp = pickProgress(rec);
+  // The same plan as the printed pick list and its Excel (pickPlan, stock without this record, review N4).
   const stock = (rec.pick || []).length ? currentStock([...state.records.values()].filter((r) => r.id !== rec.id)) : [];
   const scannedIds = new Set((rec.scans || []).map((x) => x.cid));
+  const plan = (rec.pick || []).length ? pickPlan(rec, stock) : { rows: [], short: [] };
+  const planFor = (code) => {
+    const from = plan.rows.filter((g) => g.code === code);
+    const onHand = round(stock.filter((c) => c.code === code && (!rec.fromWh || c.wh === rec.fromWh) && !scannedIds.has(c.cid)).reduce((a, c) => a + num(c.qty), 0), 3);
+    return { from, onHand, enough: !plan.short.some((x) => x.code === code) };
+  };
   const stLabel = { todo: tr('To pick', 'Chưa lấy'), part: tr('Short', 'Thiếu'), done: tr('Done', 'Đủ'), over: tr('Too many', 'Thừa') };
   const stKind = { todo: 'idle', part: 'warn', done: 'good', over: 'bad' };
   return html`<div class="card pick">
@@ -387,7 +397,7 @@ function PickList({ rec, setRec }) {
     ${!(rec.pick || []).length && html`<p class="muted small">${tr('Optional: upload the delivery packing list (Excel). Then scan the cartons: the screen checks each item and count against it.', 'Tùy chọn: tải packing list giao hàng (Excel). Sau đó quét thùng: màn hình kiểm tra từng mã và số lượng theo danh sách.')}</p>`}
     ${(rec.pick || []).length > 0 && html`<div class="table-wrap"><table class="data">
       <thead><tr><th>${tr('Item', 'Mã hàng')}</th><th>${tr('Customer ref', 'Mã KH')}</th><th class="r">${tr('Asked', 'Yêu cầu')}</th><th class="r">${tr('In stock', 'Tồn kho')}</th><th>${tr('Pick from (FIFO: oldest first)', 'Lấy tại (FIFO: hàng cũ trước)')}</th><th class="r">${tr('Scanned', 'Đã quét')}</th><th class="r">${tr('Cartons', 'Thùng')}</th><th>${tr('Status', 'Trạng thái')}</th></tr></thead>
-      <tbody>${pp.rows.map((r) => { const sg = pickSuggest(stock.filter((c) => !scannedIds.has(c.cid)), rec.fromWh, r.code, Math.max(0, num(r.qty) - num(r.gotQty))); return html`<tr><td class="mono">${r.code}</td><td>${r.ref}</td><td class="r">${fmtNum(r.qty)}</td>
+      <tbody>${pp.rows.map((r) => { const sg = planFor(r.code); return html`<tr><td class="mono">${r.code}</td><td>${r.ref}</td><td class="r">${fmtNum(r.qty)}</td>
         <td class=${'r ' + (sg.enough ? '' : 'bad-text b')}>${fmtNum(sg.onHand)}</td>
         <td class="small">${sg.from.length ? sg.from.map((g) => `${g.loc ? locLabel(g.loc) : tr('no location', 'chưa có vị trí')} · ${g.cartons} ${tr('ctn', 'thùng')}`).join(' → ') : html`<span class="muted">${tr('none in stock', 'không có tồn')}</span>`}</td>
         <td class="r b">${fmtNum(r.gotQty)}</td><td class="r">${r.gotCartons}${r.cartons ? ` / ${r.cartons}` : ''}</td><td><${Chip} kind=${stKind[r.status]}>${stLabel[r.status]}</${Chip}></td></tr>`; })}
@@ -410,6 +420,8 @@ function PickList({ rec, setRec }) {
 export function RecordForm({ type: typeProp, editId, copyFrom }) {
   const s = useStore();
   const editing = editId ? getRecord(editId) : null;
+  // The record as it was when this form opened: only what the user changes from it is saved (review N3).
+  const baseRef = useRef(editing ? structuredClone(editing) : null);
   const [restored, setRestored] = useState(false);
   const [rec, setRec] = useState(() => {
     if (editing) return structuredClone(editing);
@@ -464,7 +476,7 @@ export function RecordForm({ type: typeProp, editId, copyFrom }) {
   // "Made in" follows the shipping warehouse unless someone typed their own (review #53).
   const autoOrigin = (whCode, cur) => {
     const auto = state.settings.origin || 'VIETNAM';
-    if (cur && cur !== auto) return cur;
+    if (rec.originAuto === false || (rec.originAuto === undefined && cur && cur !== auto)) return cur; // typed by a person: kept
     const w = (state.settings.warehouses || []).find((x) => x.code === whCode);
     return whCode && w && w.country === 'Vietnam' ? auto : '';
   };
@@ -498,12 +510,21 @@ export function RecordForm({ type: typeProp, editId, copyFrom }) {
     if (isOpening) {
       // Uploading the same stock twice is blocked, not only warned (review #14); one record stays under the size limit.
       const dupShelves = shelvesAlreadyStocked(currentStock([...state.records.values()].filter((r) => r.id !== rec.id)), clean_.toWh, clean_.lines);
-      if (dupShelves.length && clean_.dupOk !== openingSig(clean_)) errs.push(tr('These shelves already have stock in the system: confirm in the box above, or do not save this sheet again.', 'Các kệ này đã có hàng trong hệ thống: xác nhận ở ô phía trên, hoặc không lưu lại file này.'));
+      if (dupShelves.length && clean_.dupOk !== openingSig(clean_, dupShelves)) errs.push(tr('These shelves already have stock in the system: confirm in the box above, or do not save this sheet again.', 'Các kệ này đã có hàng trong hệ thống: xác nhận ở ô phía trên, hoặc không lưu lại file này.'));
       if (openingChecks(clean_.lines).tooBig) errs.push(tr('Too many cartons for one record: split the sheet, one upload per rack.', 'Quá nhiều thùng cho một phiếu: chia file, mỗi dãy kệ tải một lần.'));
+    }
+    // Every other record that touches the same cartons must still balance after this change (review #17,
+    // #19, N1): e.g. an issue reduced below what came back, or opening lines replaced under a shipment.
+    if (!errs.length) {
+      const all = [...state.records.values()];
+      const next = [...all.filter((r) => r.id !== clean_.id), { ...(editing || {}), ...clean_, status: 'active' }];
+      for (const p of historyProblems(next, clean_.id, all)) errs.push(tr(`${p.rec.docNo} would no longer add up: ${p.errors.join(' ')}`, `${p.rec.docNo} sẽ không còn khớp: ${p.errors.join(' ')}`));
     }
     setErrors(errs);
     if (errs.length) { window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
-    const saved = saveRecord(clean_, editing ? 'edited' : 'created');
+    let saved;
+    try { saved = saveRecord(clean_, editing ? 'edited' : 'created', { base: baseRef.current }); }
+    catch (e) { setErrors([e.message || String(e)]); window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
     if (!editing) try { localStorage.removeItem(draftKey(dKey)); } catch {}
     toast(isCount ? tr(`Shelf ${saved.loc} counted: ${saved.countResult.found} of ${saved.countResult.expected} found, ${saved.countResult.missing.length} missing, ${saved.countResult.extra.length} extra.`, `Đã kiểm kê kệ ${saved.loc}: tìm thấy ${saved.countResult.found} / ${saved.countResult.expected}, thiếu ${saved.countResult.missing.length}, thừa ${saved.countResult.extra.length}.`)
       : isOpening ? tr(`Opening stock ${saved.docNo} saved: ${labels} stickers to print.`, `Đã lưu tồn đầu kỳ ${saved.docNo}: ${labels} nhãn cần in.`)
@@ -563,14 +584,14 @@ export function RecordForm({ type: typeProp, editId, copyFrom }) {
         <${Field} label=${tr('Date', 'Ngày')} required><${Input} type="date" value=${rec.date} onInput=${(v) => set({ date: v })} /></${Field}>
         ${type === 'putaway' || isOpening ? '' : type === 'inbound' ? html`<${Field} label=${tr('Supplier', 'Nhà cung cấp')} required><${Input} value=${rec.supplier} onInput=${(v) => set({ supplier: v })} /></${Field}>`
           : html`<${Field} label=${tr('From', 'Từ')} hint=${locked ? tr('Locked: cartons are scanned from here. Remove the scans to change it.', 'Đã khóa: thùng đã quét từ kho này. Xóa thùng đã quét để đổi.') : ''}><${WhSelect} value=${rec.fromWh} onChange=${(v) => set({ fromWh: v, ...(type === 'shipment' ? { origin: autoOrigin(v, rec.origin) } : {}) })} warehouses=${wh} disabled=${locked} /></${Field}>`}
-        ${type !== 'shipment' && html`<${Field} label=${isOpening ? tr('Warehouse', 'Kho') : type === 'inbound' ? tr('Receiving warehouse', 'Kho nhận') : type === 'putaway' ? tr('Warehouse', 'Kho') : tr('To', 'Đến')}><${WhSelect} value=${rec.toWh} onChange=${(v) => set({ toWh: v })} warehouses=${wh} disabled=${locked} /></${Field}>`}
+        ${type !== 'shipment' && html`<${Field} label=${isOpening ? tr('Warehouse', 'Kho') : type === 'inbound' ? tr('Receiving warehouse', 'Kho nhận') : type === 'putaway' ? tr('Warehouse', 'Kho') : tr('To', 'Đến')}><${WhSelect} value=${rec.toWh} onChange=${(v) => set({ toWh: v })} warehouses=${wh} disabled=${locked && type === 'putaway'} /></${Field}>`}
         ${type === 'handoff' && html`
           <${Field} label=${tr('Delivered by', 'Người giao (xuất)')}><${Input} value=${rec.deliveredBy} onInput=${(v) => set({ deliveredBy: v })} /></${Field}>
           <${Field} label=${tr('Received by', 'Người nhận')} hint=${tr('Optional — the warehouse confirms receipt on the saved slip', 'Tùy chọn — kho xác nhận nhận hàng trên phiếu đã lưu')}><${Input} value=${rec.receivedBy} onInput=${(v) => set({ receivedBy: v })} /></${Field}>
           <${Field} label=${tr('Receipt note no. (PNK)', 'Số phiếu nhập kho (PNK)')}><${Input} value=${rec.noteNo} onInput=${(v) => set({ noteNo: v })} placeholder="PNK0003012" /></${Field}>`}
         ${type === 'inbound' && !isOpening && html`
           <${Field} label=${tr('Our PO to the supplier', 'PO của mình gửi NCC')}><${Input} value=${rec.extRef} onInput=${(v) => set({ extRef: v })} placeholder="PO-…" /></${Field}>
-          <${Field} label=${tr('Country of origin', 'Xuất xứ')}><${Input} value=${rec.origin} onInput=${(v) => set({ origin: v })} /></${Field}>
+          <${Field} label=${tr('Country of origin', 'Xuất xứ')}><${Input} value=${rec.origin} onInput=${(v) => set({ origin: v, originAuto: false })} /></${Field}>
           <${Field} label=${tr('Receipt note no. (PNK)', 'Số phiếu nhập kho (PNK)')}><${Input} value=${rec.noteNo} onInput=${(v) => set({ noteNo: v })} /></${Field}>`}
         ${raw && html`
           <${Field} label=${raw === 'issue' ? tr('Request no. (GR)', 'Số phiếu yêu cầu (GR)') : tr('Return request no.', 'Số phiếu trả')} required=${raw === 'issue'} hint=${raw === 'issue' ? tr('The number on Production\'s paper request', 'Số trên phiếu yêu cầu giấy của sản xuất') : tr('Optional', 'Tùy chọn')}><${Input} value=${rec.reqNo || ''} onInput=${(v) => set({ reqNo: v })} placeholder="GR 05.2026" /></${Field}>
@@ -589,7 +610,7 @@ export function RecordForm({ type: typeProp, editId, copyFrom }) {
           <${Field} label=${tr('Delivery note no. (PXK)', 'Số phiếu xuất kho (PXK)')}><${Input} value=${rec.noteNo} onInput=${(v) => set({ noteNo: v })} placeholder="pxk0006343" /></${Field}>
           <${Field} label=${tr('Shipping mark', 'Ký hiệu hàng')}><${Input} value=${rec.shippingMark} onInput=${(v) => set({ shippingMark: v })} /></${Field}>
           <${Field} label=${tr('Shipping date (on label)', 'Ngày xuất (trên nhãn)')}><${Input} type="date" value=${rec.shipDate || ''} onInput=${(v) => set({ shipDate: v })} /></${Field}>
-          <${Field} label=${tr('Country of origin', 'Xuất xứ')}><${Input} value=${rec.origin} onInput=${(v) => set({ origin: v })} /></${Field}>`}
+          <${Field} label=${tr('Country of origin', 'Xuất xứ')}><${Input} value=${rec.origin} onInput=${(v) => set({ origin: v, originAuto: false })} /></${Field}>`}
         <${Field} label=${tr('Note', 'Ghi chú')} cls="span2"><${Input} value=${rec.note} onInput=${(v) => set({ note: v })} /></${Field}>
       </div>
     </div>
