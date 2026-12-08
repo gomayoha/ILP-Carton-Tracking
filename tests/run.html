@@ -509,8 +509,9 @@
     // ── Store: the same functions the screen calls (saveRecord + saveChecks, statusBlockers, voidRecord) ──
     const sent = [];
     __testBackend({ saveRecord: async (r) => { sent.push(['save', r.id, r.deleted ? 'deleted' : 'whole']); }, patchRecord: async (id, f) => { sent.push(['patch', id, Object.keys(f).filter((k) => k !== 'rev' && k !== 'updatedAtClient').sort()]); } });
-    const keep = store.records, keepSet = store.settings;
+    const keep = store.records, keepSet = store.settings, keepSync = store.sync, keepMode = store.mode;
     store.settings = structuredClone(DEFAULT_SETTINGS);
+    store.mode = 'cloud'; store.sync = { ...store.sync, online: true, synced: true }; // a phone that is connected
     const load = (...recs) => { store.records = new Map(recs.map((r) => [r.id, structuredClone(r)])); sent.length = 0; };
     const tryErr = (f) => { try { f(); return null; } catch (e) { return e.errors ? e.errors.join(' ') : String(e.message || e); } };
     const chk = (c) => saveChecks(c);
@@ -557,7 +558,7 @@
     eq('N10: the store itself refuses the void (not only the screen)', [!!tryErr(() => voidRecord(issX.id, 'test')), store.records.get(issX.id).status, sent.length], [true, 'active', 0]);
     load(X, issX, cnt);
     eq('N10: the receipt still cannot be voided under the count (its labels)', statusBlockers(X.id, 'void').map((r) => r.id).includes('R3CNT001'), true);
-    store.records = keep; store.settings = keepSet; __testBackend(null);
+    store.records = keep; store.settings = keepSet; store.sync = keepSync; store.mode = keepMode; __testBackend(null);
   }
 
   {
@@ -569,8 +570,9 @@
     const qtyOf = (recs, cid) => currentStock(recs, { withUsed: true }).find((c) => c.cid === cid);
     const sent = [];
     __testBackend({ saveRecord: async (r) => { sent.push(r.id); }, patchRecord: async (id) => { sent.push(id); } });
-    const keep = store.records, keepSet = store.settings;
+    const keep = store.records, keepSet = store.settings, keepSync = store.sync, keepMode = store.mode;
     store.settings = structuredClone(DEFAULT_SETTINGS);
+    store.mode = 'cloud'; store.sync = { ...store.sync, online: true, synced: true }; // a phone that is connected
     const load = (...recs) => { store.records = new Map(recs.map((r) => [r.id, structuredClone(r)])); sent.length = 0; };
     const tryErr = (f) => { try { f(); return null; } catch (e) { return e.errors ? e.errors.join(' ') : String(e.message || e); } };
     const create = (r) => tryErr(() => saveRecord({ ...r, createdAt: undefined }, 'created', { check: (c) => saveChecks(c) }));
@@ -622,7 +624,22 @@
     const c0 = conflicts().length;
     store.records.set(shp.id, { ...shp, pick: [{ code: 'X', qty: 10 }] }); // same rev, same timestamps
     eq('N14: same-revision change → banner list matches a fresh calculation', [c0, conflicts().length, stockConflicts([...store.records.values()]).length], [0, 1, 1]);
-    store.records = keep; store.settings = keepSet; __testBackend(null);
+
+    // Saving needs a connection (Yohan, 8 Dec 2026): no Wi-Fi / mobile data, or the server has not answered → nothing saved
+    const newSh = { id: 'R4SHN001', docNo: 'R4SHN001', type: 'shipment', customer: 'C', fromWh: 'PACK', date: '2026-01-05', status: 'active', scans: [sc(B, 10)] };
+    load(RC, is30, r1);
+    store.sync = { ...store.sync, online: false, synced: false };
+    const offErr = create(newSh);
+    eq('No connection: a new record is refused, not stored, nothing sent', [/No connection/.test(offErr || ''), store.records.has('R4SHN001'), sent.length], [true, false, 0]);
+    eq('No connection: an edit is refused', /No connection/.test(tryErr(() => saveRecord({ ...r1, remark: 'x' }, 'edited', { base: structuredClone(r1) })) || ''), true);
+    eq('No connection: void and delete are refused', [/No connection/.test(tryErr(() => voidRecord(r1.id, 'x')) || ''), /No connection/.test(tryErr(() => deleteRecord(r1.id)) || ''), store.records.get(r1.id).status, sent.length], [true, true, 'active', 0]);
+    store.sync = { ...store.sync, online: true, synced: false };
+    eq('Wi-Fi on but the server has not answered yet → still refused', /No connection/.test(create(newSh) || ''), true);
+    store.sync = { ...store.sync, online: true, synced: true };
+    eq('Connected again → the same record saves', [create(newSh), store.records.has('R4SHN001')], [null, true]);
+    store.mode = 'local'; store.sync = { ...store.sync, online: false, synced: false };
+    eq('Practice / demo mode (no shared database) needs no connection', create({ ...newSh, id: 'R4SHN002', docNo: 'R4SHN002', scans: [sc(B, 5)] }), null);
+    store.records = keep; store.settings = keepSet; store.sync = keepSync; store.mode = keepMode; __testBackend(null);
   }
 
   out.insertAdjacentHTML('afterbegin', `<h2 class="${failed ? 'fail' : 'pass'}">${failed ? `${failed} failed, ${passed} passed` : `All ${passed} tests passed`}</h2>`);

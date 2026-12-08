@@ -48,7 +48,8 @@ function ReceiptModal({ rec, onClose }) {
     if (!clean_(by)) { toast(tr('Enter who received the goods.', 'Nhập tên người nhận hàng.'), 'bad'); return; }
     // "Mark all received" without scanning is allowed, but it is recorded as such and needs a reason (review #50).
     if (bulk && !clean_(note)) { toast(tr('Write in the note why the cartons were not scanned.', 'Ghi chú lý do không quét thùng.'), 'bad'); return; }
-    confirmReceipt(rec.id, { by, ids: [...ids], note, markedAll: bulk });
+    // Without a connection nothing is saved and the counted cartons stay on this phone.
+    try { confirmReceipt(rec.id, { by, ids: [...ids], note, markedAll: bulk }); } catch (e) { toast(e.message || String(e), 'bad', 8000); return; }
     try { localStorage.removeItem(keep); } catch {}
     toast(missing ? tr(`Receipt confirmed — ${missing} carton(s) not counted.`, `Đã xác nhận — còn ${missing} thùng chưa đếm.`) : tr('Receipt confirmed.', 'Đã xác nhận nhận hàng.'), missing ? 'warn' : 'ok');
     onClose();
@@ -173,7 +174,7 @@ export function RecordView({ id }) {
           : isOpen ? '' : html`<${Chip} kind="info" icon="inbox">${tr('Awaiting warehouse receipt', 'Chờ kho xác nhận')}</${Chip}>`)}
         ${dupe && html`<${Chip} kind="warn" icon="alert">${tr('Duplicate number', 'Trùng số')}</${Chip}>`}`} />
 
-    ${rc && rc.status === 'received' && html`<div class=${'banner ' + (rc.missing ? 'warn' : 'info')}><${Icon} name="check" /><div>${tr('Received by', 'Người nhận')} <b>${rc.by}</b> · ${fmtDateTime(rc.at)} — ${rc.counted} / ${rc.expected} ${tr('cartons counted', 'thùng đã đếm')}${rc.missing ? '. ' + tr('Missing cartons need a follow-up with production.', 'Thùng thiếu cần làm rõ với bộ phận sản xuất.') : ''}${rec.receipt?.markedAll ? html` · <b>${tr('marked without scanning', 'đánh dấu không quét')}</b>` : ''}${rec.receipt?.note ? ' · ' + rec.receipt.note : ''} <button class="link small" onClick=${() => { clearReceipt(rec.id); }}>${tr('Undo receipt', 'Hủy xác nhận')}</button></div></div>`}
+    ${rc && rc.status === 'received' && html`<div class=${'banner ' + (rc.missing ? 'warn' : 'info')}><${Icon} name="check" /><div>${tr('Received by', 'Người nhận')} <b>${rc.by}</b> · ${fmtDateTime(rc.at)} — ${rc.counted} / ${rc.expected} ${tr('cartons counted', 'thùng đã đếm')}${rc.missing ? '. ' + tr('Missing cartons need a follow-up with production.', 'Thùng thiếu cần làm rõ với bộ phận sản xuất.') : ''}${rec.receipt?.markedAll ? html` · <b>${tr('marked without scanning', 'đánh dấu không quét')}</b>` : ''}${rec.receipt?.note ? ' · ' + rec.receipt.note : ''} <button class="link small" onClick=${() => { try { clearReceipt(rec.id); } catch (e) { toast(e.message || String(e), 'bad', 8000); } }}>${tr('Undo receipt', 'Hủy xác nhận')}</button></div></div>`}
     ${rec.count && rec.countResult && html`<${CountResult} res=${rec.countResult} />`}
     ${voided && html`<div class="banner bad"><${Icon} name="ban" /><div><b>${tr('Voided', 'Đã hủy')}</b> ${rec.voidedAt ? fmtDateTime(rec.voidedAt) : ''} — ${rec.voidReason}. ${tr('Its labels will show as voided when scanned.', 'Nhãn của chứng từ này sẽ báo đã hủy khi quét.')}</div></div>`}
 
@@ -267,7 +268,7 @@ export function RecordView({ id }) {
 
     ${confirm === 'delete' && html`<${Confirm} title=${tr('Delete this record permanently?', 'Xóa hẳn chứng từ này?')} danger confirmLabel=${tr('Delete permanently', 'Xóa hẳn')}
       message=${tr(`${rec.docNo} will be erased completely and cannot be restored. Use Void instead if you want to keep the history.`, `${rec.docNo} sẽ bị xóa hoàn toàn và không thể khôi phục. Nếu muốn giữ lịch sử, hãy dùng Hủy phiếu.`) + (recordsUsingCartonsOf(rec.id).length ? ' ' + tr(`Warning: ${recordsUsingCartonsOf(rec.id).map((r) => r.docNo).join(', ')} scanned cartons from this record and will lose their carton details.`, `Cảnh báo: ${recordsUsingCartonsOf(rec.id).map((r) => r.docNo).join(', ')} đã quét thùng của chứng từ này và sẽ mất thông tin thùng.`) : '')}
-      onConfirm=${() => { deleteRecord(rec.id); toast(tr('Record deleted.', 'Đã xóa chứng từ.')); go('/records'); }} onClose=${() => setConfirm(null)} />`}
+      onConfirm=${() => { try { deleteRecord(rec.id); } catch (e) { toast(e.message || String(e), 'bad', 8000); return; } toast(tr('Record deleted.', 'Đã xóa chứng từ.')); go('/records'); }} onClose=${() => setConfirm(null)} />`}
     ${confirm === 'receipt' && html`<${ReceiptModal} rec=${rec} onClose=${() => setConfirm(null)} />`}
     ${confirm === 'supplier' && html`<${SupplierModal} rec=${rec} cartons=${cartons} device=${s.device} whName=${wh(rec.toWh)} onClose=${() => setConfirm(null)} />`}
     ${confirm === 'void' && html`<${Confirm} title=${tr('Void this record?', 'Hủy chứng từ này?')} danger withReason confirmLabel=${tr('Void record', 'Hủy chứng từ')}

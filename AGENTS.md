@@ -19,7 +19,7 @@ Read this before changing anything.
 - Static PWA, **no build step**. Preact + htm (`vendor/preact-htm.js`), all libraries vendored in `vendor/` (works offline, no CDN risk). Hosted on GitHub Pages.
 - Data: `src/db/firebase.js` (cloud) or `src/db/local.js` (DEMO, IndexedDB) — chosen by `FIREBASE_CONFIG` in `src/config.js`. Same interface.
 - Firestore quota design (Spark: 50k reads/20k writes per day): persistent offline cache; on start read cache free, then listen only to docs with `updatedAt >` newest cached. Item master stored as JSON chunk docs (`itemChunks`) + per-item overrides (`items`). Records are never deleted (void + restore).
-- Offline writes are queued by Firestore. UI must not `await` writes (they only resolve when the server acks).
+- **Saving needs a connection** (Yohan, 8 Dec 2026): Wi-Fi or mobile data, and the server must have answered (`connected()` in store.js = online + listener not from cache). Without it every save / edit / void / delete / receipt is refused with "No connection: NOTHING was saved" and the work stays on the phone (form draft, receipt scans). Offline = look up and scan only. Backup for outages: paper slip / Excel, entered afterwards. Practice / demo mode need no connection. A write already sent can still be queued by Firestore if the network drops mid-way; UI must not `await` writes (they only resolve when the server acks).
 - QR payload modes (per device): `link` (default, `APP_URL#/c/<id>`), `id` (`ILP:<id>`), `data` (TAB-separated for scanner gun → Excel). `parseScan` accepts all three.
 - Carton ID = `<recordId 8 chars Crockford>-<line ln>-<seq>`. Line numbers (`ln`) are never reused so edits don't shift other labels.
 

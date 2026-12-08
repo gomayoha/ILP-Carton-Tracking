@@ -310,8 +310,19 @@ export function saveChecks(cand, { count = false, extra = null } = {}) {
 // Tests only: a fake database that records what would be sent.
 export function __testBackend(b) { backend = b; }
 
+// Saving needs a connection (Yohan, 8 Dec 2026): Wi-Fi or mobile data, and the server must have answered.
+// Without it nothing is saved; the work stays on the screen / as a draft and is saved when the phone is back
+// online. Two phones working offline on the same cartons cannot be prevented by any system, so the app does
+// not allow it. Practice mode and demo mode (no shared database) need no connection.
+export function connected() {
+  return state.mode !== 'cloud' || (!!state.sync.online && !!state.sync.synced);
+}
+export const noConnectionText = () => tr('No connection: NOTHING was saved. Your work is kept on this phone. Connect to Wi-Fi or mobile data, wait for "Synced", then try again.', 'Không có kết nối: CHƯA lưu gì. Dữ liệu vẫn giữ trên máy. Kết nối Wi-Fi hoặc dữ liệu di động, chờ "Đã đồng bộ", rồi thử lại.');
+const needConnection = () => { if (!connected()) throw new SaveRefused([noConnectionText()]); };
+
 export class SaveRefused extends Error { constructor(errors) { super(errors.join(' ')); this.errors = errors; } }
 export function saveRecord(rec, action = 'edited', { base, check } = {}) {
+  needConnection();
   const now = Date.now();
   const prev = state.records.get(rec.id);
   const gone = tr('This record was deleted or voided on another phone. Your change was NOT saved.', 'Chứng từ này đã bị xóa hoặc hủy trên máy khác. Thay đổi của bạn CHƯA được lưu.');
@@ -367,6 +378,7 @@ export function statusBlockers(id, status) {
 export function voidRecord(id, reason) {
   const rec = getRecord(id);
   if (!rec) return;
+  needConnection();
   const dep = statusBlockers(id, 'void');
   if (dep.length) throw new SaveRefused([tr(`Cannot void: it is used by ${dep.map((r) => r.docNo).join(', ')}. Void ${dep.length === 1 ? 'that one' : 'those'} first.`, `Không hủy được: phiếu này được dùng bởi ${dep.map((r) => r.docNo).join(', ')}. Hãy hủy ${dep.length === 1 ? 'phiếu đó' : 'các phiếu đó'} trước.`)]);
   patch(id, { status: 'void', voidReason: reason, voidedAt: Date.now() }, {}, 'voided');
@@ -379,6 +391,7 @@ const deletedIds = new Set();
 export function deleteRecord(id) {
   const rec = state.records.get(id);
   if (!rec) return;
+  needConnection();
   deletedIds.add(id);
   state.records.delete(id);
   emit();
@@ -414,6 +427,7 @@ export function recordsUsingCartonsOf(id, opts) {
 export function restoreRecord(id) {
   const rec = getRecord(id);
   if (!rec) return;
+  needConnection();
   const dep = statusBlockers(id, 'active');
   if (dep.length) throw new SaveRefused([tr(`Cannot restore: ${dep.map((r) => r.docNo).join(', ')} would no longer add up. Void that first, or keep this one void.`, `Không khôi phục được: ${dep.map((r) => r.docNo).join(', ')} sẽ không còn khớp. Hủy phiếu đó trước, hoặc giữ phiếu này ở trạng thái hủy.`)]);
   patch(id, { status: 'active', voidReason: '', voidedAt: null }, {}, 'restored');
@@ -572,6 +586,7 @@ export const resetDemo = async () => {
 export function confirmReceipt(id, { by, ids, note, markedAll = false }) {
   const rec = getRecord(id);
   if (!rec) return null;
+  needConnection();
   const receipt = { by: clean(by), at: Date.now(), ids: [...ids], note: clean(note), ...(markedAll ? { markedAll: true } : {}) };
   return patch(id, { receipt, receivedBy: rec.receivedBy || clean(by) }, {}, 'received');
 }
@@ -579,5 +594,6 @@ export function confirmReceipt(id, { by, ids, note, markedAll = false }) {
 export function clearReceipt(id) {
   const rec = getRecord(id);
   if (!rec) return null;
+  needConnection();
   return patch(id, { receipt: null }, {}, 'receipt-cleared');
 }

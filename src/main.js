@@ -2,7 +2,7 @@
 
 import { html, render, useState, useEffect } from '../vendor/preact-htm.js';
 import { tr, getLang, setLang, onLang } from './i18n.js';
-import { useStore, init, toast, PRACTICE, EMULATOR, setPractice, conflicts, dismissRefused } from './store.js';
+import { useStore, init, toast, PRACTICE, EMULATOR, setPractice, conflicts, dismissRefused, connected } from './store.js';
 import { Icon, Toast } from './components.js';
 import { Home } from './views/home.js';
 import { ScanPage } from './views/scan.js';
@@ -48,7 +48,7 @@ function SyncPill({ s }) {
   if (y.pending) return html`<span class="sync warn"><${Icon} name="refresh" cls="spin" /><span class="st">${tr('Syncing', 'Đang đồng bộ')}</span> ${y.pending}</span>`;
   // Green only when the server has answered and nothing is waiting to be sent, even from before a restart (review #9).
   if (y.queued) return html`<span class="sync warn" title=${tr('Some work is saved on this phone but not yet on the server.', 'Một số dữ liệu đã lưu trên máy nhưng chưa lên máy chủ.')}><${Icon} name="refresh" cls="spin" /><span class="st">${tr('Not sent yet', 'Chưa gửi')}</span></span>`;
-  if (!y.synced) return html`<span class="sync warn" title=${tr('Waiting for the server. Work is saved on this phone.', 'Đang chờ máy chủ. Dữ liệu đã lưu trên máy.')}><${Icon} name="refresh" cls="spin" /><span class="st">${tr('Connecting', 'Đang kết nối')}</span></span>`;
+  if (!y.synced) return html`<span class="sync warn" title=${tr('Waiting for the server. Saving is possible once this shows "Synced".', 'Đang chờ máy chủ. Có thể lưu khi thấy "Đã đồng bộ".')}><${Icon} name="refresh" cls="spin" /><span class="st">${tr('Connecting', 'Đang kết nối')}</span></span>`;
   return html`<span class="sync good"><${Icon} name="check" /><span class="st">${tr('Synced', 'Đã đồng bộ')}</span></span>`;
 }
 
@@ -131,6 +131,7 @@ function App() {
       <div class="banner-actions"><button class="btn secondary small" onClick=${() => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(s.refused, null, 2)], { type: 'application/json' })); a.download = 'refused-changes.json'; a.click(); }}>${tr('Download a copy', 'Tải bản sao')}</button>
         <button class="btn ghost small" onClick=${() => { if (confirm(tr('Remove this list? Only after the office has the copy.', 'Xóa danh sách này? Chỉ khi văn phòng đã có bản sao.'))) dismissRefused(); }}>${tr('Checked, remove', 'Đã kiểm tra, xóa')}</button></div></div></div>`}
     ${s.mode === 'cloud' && s.sync.error && s.sync.error !== 'permission' && s.sync.error !== 'refused' && html`<div class="banner bad shell"><${Icon} name="alert" />${tr(`The server refused a change (${s.sync.error}). It is NOT in the shared database. Write down what you saved last and tell the office.`, `Máy chủ từ chối một thay đổi (${s.sync.error}). Thay đổi này CHƯA có trong cơ sở dữ liệu chung. Ghi lại thao tác vừa lưu và báo văn phòng.`)}</div>`}
+    ${s.mode === 'cloud' && s.ready !== false && !connected() && html`<div class="banner warn shell"><${Icon} name="wifiOff" /><div><b>${s.sync.online ? tr('Connecting to the server…', 'Đang kết nối máy chủ…') : tr('No connection', 'Không có kết nối')}</b> — ${tr('you can look up and scan, but saving needs Wi-Fi or mobile data. Nothing is lost: try again when the badge shows "Synced". If the network is down for long, use the paper slip / Excel and enter it afterwards.', 'bạn vẫn tra cứu và quét được, nhưng lưu cần Wi-Fi hoặc dữ liệu di động. Không mất dữ liệu: thử lại khi thấy "Đã đồng bộ". Nếu mất mạng lâu, dùng phiếu giấy / Excel và nhập lại sau.')}</div></div>`}
     ${s.mode === 'cloud' && s.sync.error === 'permission' && html`<div class="banner bad shell"><${Icon} name="alert" />${tr('The database refused access. Check the Firestore rules (see docs/SETUP.md) or sign in again.', 'Cơ sở dữ liệu từ chối truy cập. Kiểm tra Firestore rules (xem docs/SETUP.md) hoặc đăng nhập lại.')}</div>`}
     <main id="main" class="shell" tabindex="-1">${view}</main>
     <nav class="bottombar" aria-label=${tr('Main', 'Chính')}>
