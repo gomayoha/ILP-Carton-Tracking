@@ -144,8 +144,18 @@ function track(promise) {
 }
 
 // Do NOT await these in the UI: when offline the promise only resolves once the write reaches the server.
-export function saveRecord(rec) {
-  return track(fs.setDoc(fs.doc(db, 'records', rec.id), { ...rec, updatedAt: fs.serverTimestamp() }));
+export function saveRecord(rec, { merge = false } = {}) {
+  return track(fs.setDoc(fs.doc(db, 'records', rec.id), { ...rec, updatedAt: fs.serverTimestamp() }, { merge }));
+}
+
+// Change only some fields of a record, so a phone with an older copy never overwrites what another phone
+// did (review #18): e.g. a reprint must not erase a receipt confirmed elsewhere. `inc` = counters inside
+// `printed` to add 1 to; `push` = one history entry to add.
+export function patchRecord(id, fields, { inc = [], push = null } = {}) {
+  const data = { ...fields, id, updatedAt: fs.serverTimestamp() };
+  if (inc.length) data.printed = Object.fromEntries(inc.map((k) => [k, fs.increment(1)]));
+  if (push) data.history = fs.arrayUnion(push);
+  return track(fs.setDoc(fs.doc(db, 'records', id), data, { merge: true }));
 }
 
 const safeId = (code) => String(code).replace(/[/\s]+/g, '_');

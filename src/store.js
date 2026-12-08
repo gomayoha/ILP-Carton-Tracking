@@ -3,7 +3,7 @@
 import { useLayoutEffect, useState } from '../vendor/preact-htm.js';
 import { FIREBASE_CONFIG } from './config.js';
 import { newId, norm, num, clean, incrementDocNo, today } from './util.js';
-import { recordCartons, findCartonInRecord, split, currentStock } from './model.js';
+import { recordCartons, findCartonInRecord, split, currentStock, dependants } from './model.js';
 
 // Practice mode: open the app with ?practice=1 and this device runs on its own copy, saved only in
 // this browser, so rehearsals never touch the shared database. ?practice=0 (or the button) leaves it.
@@ -282,7 +282,11 @@ export function saveRecord(rec, action = 'edited') {
   };
   state.records.set(out.id, out);
   emit();
-  backend.saveRecord(out).catch((e) => toast(`Sync error: ${e.message || e}`, 'bad', 6000));
+  // An edit never sends the receipt or the print counts: those are changed only by their own small
+  // updates, so an edit from a phone with an older copy cannot erase them (review #18).
+  // The history gets only the new line added, for the same reason.
+  if (prev) { const { receipt, printed, history, ...rest } = out; backend.patchRecord(out.id, rest, { push: history[history.length - 1] }).catch((e) => toast(`Sync error: ${e.message || e}`, 'bad', 6000)); }
+  else backend.saveRecord(out).catch((e) => toast(`Sync error: ${e.message || e}`, 'bad', 6000));
   if (action !== 'voided' && action !== 'printed') learnFromRecord(out);
   return out;
 }
@@ -308,8 +312,8 @@ export function deleteRecord(id) {
 }
 
 // Other active records that scanned cartons belonging to this record (they would lose the carton details).
-export function recordsUsingCartonsOf(id) {
-  return [...state.records.values()].filter((r) => r.id !== id && r.status !== 'void' && (r.scans || []).some((s) => s.from === id || String(s.cid).startsWith(id + '-')));
+export function recordsUsingCartonsOf(id, opts) {
+  return dependants([...state.records.values()], id, opts);
 }
 
 export function restoreRecord(id) {
@@ -318,12 +322,22 @@ export function restoreRecord(id) {
   saveRecord({ ...rec, status: 'active', voidReason: '', voidedAt: null }, 'restored');
 }
 
-export function markPrinted(id, what) {
+// A small update of only some fields (receipt, print counts), shown at once on this phone.
+function patch(id, fields, opts = {}, action) {
   const rec = getRecord(id);
-  if (!rec) return;
-  const printed = { ...(rec.printed || {}) };
-  printed[what] = (printed[what] || 0) + 1;
-  saveRecord({ ...rec, printed, lastPrintedAt: Date.now() }, 'printed');
+  if (!rec) return null;
+  const h = historyEntry(action);
+  const out = { ...rec, ...fields, rev: (rec.rev || 0) + 1, updatedAtClient: Date.now(), history: [...(rec.history || []), h].slice(-50) };
+  if (opts.inc) { out.printed = { ...(rec.printed || {}) }; for (const k of opts.inc) out.printed[k] = (out.printed[k] || 0) + 1; }
+  state.records.set(id, out);
+  emit();
+  backend.patchRecord(id, { ...fields, rev: out.rev, updatedAtClient: out.updatedAtClient, type: rec.type, status: rec.status }, { inc: opts.inc || [], push: h })
+    .catch((e) => toast(`Sync error: ${e.message || e}`, 'bad', 6000));
+  return out;
+}
+
+export function markPrinted(id, what) {
+  patch(id, { lastPrintedAt: Date.now() }, { inc: [what] }, 'printed');
 }
 
 // ── Cartons ─────────────────────────────────────────────────────────────────
@@ -462,11 +476,11 @@ export function confirmReceipt(id, { by, ids, note, markedAll = false }) {
   const rec = getRecord(id);
   if (!rec) return null;
   const receipt = { by: clean(by), at: Date.now(), ids: [...ids], note: clean(note), ...(markedAll ? { markedAll: true } : {}) };
-  return saveRecord({ ...rec, receipt, receivedBy: rec.receivedBy || clean(by) }, 'received');
+  return patch(id, { receipt, receivedBy: rec.receivedBy || clean(by) }, {}, 'received');
 }
 
 export function clearReceipt(id) {
   const rec = getRecord(id);
   if (!rec) return null;
-  return saveRecord({ ...rec, receipt: null }, 'receipt-cleared');
+  return patch(id, { receipt: null }, {}, 'receipt-cleared');
 }

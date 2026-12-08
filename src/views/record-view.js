@@ -183,9 +183,10 @@ export function RecordView({ id }) {
       ${!voided && html`<a class="btn secondary" href=${'#/r/' + rec.id + '/edit'}><${Icon} name="edit" /><span>${tr('Edit', 'Sửa')}</span></a>`}
       <a class="btn secondary" href=${'#/new/' + (rec.count ? 'count' : isOpen ? 'opening' : rec.issue ? 'issue' : rec.ret ? 'return' : rec.type) + '?copy=' + rec.id}><${Icon} name="copy" /><span>${tr('Copy as new', 'Sao chép thành mới')}</span></a>
       ${voided
-        ? html`<${Btn} icon="undo" onClick=${() => restoreRecord(rec.id)}>${tr('Restore', 'Khôi phục')}</${Btn}>`
-        : html`<${Btn} kind="danger-ghost" icon="ban" onClick=${() => setConfirm('void')}>${tr('Void', 'Hủy phiếu')}</${Btn}>`}
-      <${Btn} kind="danger-ghost" icon="trash" onClick=${() => setConfirm('delete')}>${tr('Delete permanently', 'Xóa hẳn')}</${Btn}>
+        ? html`<${Btn} icon="undo" onClick=${() => { const dep = recordsUsingCartonsOf(rec.id, { restoring: true }); if (dep.length) { toast(tr(`Cannot restore: ${dep.map((r) => r.docNo).join(', ')} used these cartons since. Void that first, or keep this one void.`, `Không khôi phục được: ${dep.map((r) => r.docNo).join(', ')} đã dùng các thùng này sau đó. Hủy phiếu đó trước, hoặc giữ phiếu này ở trạng thái hủy.`), 'bad', 8000); return; } restoreRecord(rec.id); }}>${tr('Restore', 'Khôi phục')}</${Btn}>`
+        : html`<${Btn} kind="danger-ghost" icon="ban" onClick=${() => { const dep = recordsUsingCartonsOf(rec.id); if (dep.length) { toast(tr(`Cannot void: ${dep.map((r) => r.docNo).join(', ')} scanned cartons from this record. Void those first.`, `Không hủy được: ${dep.map((r) => r.docNo).join(', ')} đã quét thùng của phiếu này. Hãy hủy các phiếu đó trước.`), 'bad', 8000); return; } setConfirm('void'); }}>${tr('Void', 'Hủy phiếu')}</${Btn}>`}
+      ${/* Delete only a voided record nothing depends on (review #17); everything else is voided, never erased. */ ''}
+      ${voided && !recordsUsingCartonsOf(rec.id).length && html`<${Btn} kind="danger-ghost" icon="trash" onClick=${() => setConfirm('delete')}>${tr('Delete permanently', 'Xóa hẳn')}</${Btn}>`}
     </div>
 
     ${(rec.pick || []).length > 0 && (() => { const pp = pickProgress(rec); return html`<div class=${'banner ' + (pp.complete ? 'info' : 'warn')}><${Icon} name=${pp.complete ? 'check' : 'alert'} /><div>

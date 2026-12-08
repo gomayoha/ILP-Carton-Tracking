@@ -61,8 +61,17 @@ export async function start(h) {
   h.onStatus({ online: navigator.onLine, pending: 0, synced: true });
 }
 
-export async function saveRecord(rec) {
-  records[rec.id] = { ...rec, updatedAt: Date.now() };
+export async function saveRecord(rec, { merge = false } = {}) {
+  records[rec.id] = { ...(merge ? records[rec.id] : {}), ...rec, updatedAt: Date.now() };
+  await kvSet('records', records);
+}
+
+// Same as the cloud: change only some fields (see firebase.js patchRecord).
+export async function patchRecord(id, fields, { inc = [], push = null } = {}) {
+  const r = { ...(records[id] || { id }), ...fields, updatedAt: Date.now() };
+  if (inc.length) { r.printed = { ...(r.printed || {}) }; for (const k of inc) r.printed[k] = (r.printed[k] || 0) + 1; }
+  if (push) r.history = [...(r.history || []), push];
+  records[id] = r;
   await kvSet('records', records);
 }
 

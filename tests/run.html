@@ -15,7 +15,7 @@
 <p>Open this page from the local server (e.g. http://127.0.0.1:8765/tests/run.html). Every line should be green.</p>
 <div id="out"></div>
 <script type="module">
-  import { split, notation, packingRows, totals, movementBlocks, recordCartons, fmtWO, validate, handNotation, perCartonNotation, receiptState, hasReceipt, scanGroups, packingListLines, cartonPallet, excelDate, pickFromLines, pickProgress, currentStock, stockByLocation, rackOf, locLabel, cartonLedger, stockDataRows, STOCK_DATA_HEADER, textToLines, linesToTable, docNum, parseDims, docPO, pickSuggest, pickPlan, docSupplier, docNumber, qrInRows, STOCK_IN_HEADER, looseLines, closestCode, supplierStickerRows, supplierEmail, shelfCount, expandLocs, locParts, openingSort, openingChecks, recKind, moveCarton, shelvesAlreadyStocked, qtyText, mergeUnits, scanDecision, returnRoom, UNITS } from '../src/model.js';
+  import { split, notation, packingRows, totals, movementBlocks, recordCartons, fmtWO, validate, handNotation, perCartonNotation, receiptState, hasReceipt, scanGroups, packingListLines, cartonPallet, excelDate, pickFromLines, pickProgress, currentStock, stockByLocation, rackOf, locLabel, cartonLedger, stockDataRows, STOCK_DATA_HEADER, textToLines, linesToTable, docNum, parseDims, docPO, pickSuggest, pickPlan, docSupplier, docNumber, qrInRows, STOCK_IN_HEADER, looseLines, closestCode, supplierStickerRows, supplierEmail, shelfCount, expandLocs, locParts, openingSort, openingChecks, recKind, moveCarton, shelvesAlreadyStocked, qtyText, mergeUnits, scanDecision, returnRoom, UNITS, dependants } from '../src/model.js';
   import { incrementDocNo, norm, num } from '../src/util.js';
   import { parseScan, cartonPayload, locationPayload } from '../src/qr.js';
   import { DEFAULT_SETTINGS } from '../src/store.js';
@@ -393,6 +393,14 @@
     const half = scanDecision({ ...ship, scans: [{ cid: C(1), code: 'ITEM1', qty: 100 }] }, card(2), at(C(2)));
     eq('#6/#46 last carton: only what is still needed (50 of 100), says so', [half.add, half.qty, half.why], [true, 50, 'partOnly']);
     eq('#6 nothing more needed → refused', scanDecision({ ...ship, scans: [{ cid: C(1), code: 'ITEM1', qty: 100 }, { cid: C(2), code: 'ITEM1', qty: 50 }] }, card(3), at(C(3))).why, 'enough');
+    // #17 void / delete / restore never leave other records pointing at missing or double-moved cartons
+    const shipA = { ...shipQ(100), id: 'REVSHA01', date: '2026-12-02', createdAt: 2 };
+    eq('#17 a receipt whose cartons were shipped cannot be voided', dependants([R, shipA], 'REVIN001').map((r) => r.id), ['REVSHA01']);
+    eq('#17 voiding the shipment itself is fine', dependants([R, shipA], 'REVSHA01').length, 0);
+    const shipB = { ...shipQ(100), id: 'REVSHB01', date: '2026-12-05', createdAt: 5 };
+    eq('#17 a voided shipment cannot be restored once the carton shipped again', dependants([R, { ...shipA, status: 'void' }, shipB], 'REVSHA01', { restoring: true }).map((r) => r.id), ['REVSHB01']);
+    const putEarly = { id: 'REVPA001', type: 'putaway', toWh: 'PACK', loc: 'A0101', date: '2026-12-01', createdAt: 1.5, status: 'active', scans: [{ cid: C(1), code: 'ITEM1' }] };
+    eq('#17 an earlier put-away does not block restoring', dependants([R, putEarly, { ...shipA, status: 'void' }], 'REVSHA01', { restoring: true }).length, 0);
     // #13 put away: cartons only after a shelf
     eq('#13 put away: scan the shelf first', scanDecision({ type: 'putaway', toWh: 'PACK', loc: '', scans: [] }, card(1), at(C(1))).why, 'noShelf');
   }

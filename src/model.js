@@ -710,6 +710,17 @@ export function scanDecision(cur, c, now, { gone = false, room } = {}) {
   return { add: true, qty: inside };
 }
 
+// Other active records that depend on record `id` (review #17): they scanned cartons this record created,
+// or (for restoring a voided record) they scanned the same cartons since. Void / delete / restore must not
+// leave them pointing at cartons that vanished or were moved twice.
+export function dependants(records, id, { restoring = false } = {}) {
+  const me = records.find((r) => r.id === id);
+  const mine = new Set(restoring ? (me?.scans || []).map((s) => s.cid) : []);
+  const later = (r) => me && recOrder(me, r) < 0;
+  return records.filter((r) => r.id !== id && r.status !== 'void' && !r.deleted
+    && (r.scans || []).some((s) => s.from === id || String(s.cid).startsWith(id + '-') || (mine.has(s.cid) && later(r))));
+}
+
 // Leftovers back from Production (review #19). A unit used up at Production comes back with at most what
 // it had. A unit still on its shelf can only get back the loose pieces given out from it under a GR and
 // not returned yet; nothing else (e.g. pieces shipped to a customer) can come back this way.
