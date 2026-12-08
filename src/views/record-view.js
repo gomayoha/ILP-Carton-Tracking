@@ -99,6 +99,10 @@ function SupplierModal({ rec, cartons, device, whName, onClose }) {
 // Records that would break if this one were voided / restored (review #17, #19, N10): see statusBlockers.
 const blockers = (id, status) => statusBlockers(id, status);
 
+// Field names in the history, in words (what an edit changed).
+const FIELD_NAMES = { scans: ['scanned cartons', 'thùng đã quét'], pick: ['pick list', 'danh sách lấy hàng'], lines: ['lines', 'dòng hàng'], remark: ['note', 'ghi chú'], fromWh: ['from', 'từ kho'], toWh: ['to', 'đến kho'], loc: ['shelf', 'kệ'], reqNo: ['GR', 'GR'], docNo: ['document no.', 'số phiếu'], date: ['date', 'ngày'], customer: ['customer', 'khách hàng'], supplier: ['supplier', 'nhà cung cấp'], noteNo: ['PNK / PXK', 'PNK / PXK'], extRef: ['PO', 'PO'] };
+const fieldName = (k) => (FIELD_NAMES[k] ? tr(...FIELD_NAMES[k]) : k);
+
 export function RecordView({ id }) {
   const s = useStore();
   const rec = getRecord(id);
@@ -257,7 +261,7 @@ export function RecordView({ id }) {
     <div class="grid-2 block">
       ${rec.note && html`<div class="card soft"><h4>${tr('Note', 'Ghi chú')}</h4><p class="prose">${rec.note}</p></div>`}
       <div class="card soft"><h4>${tr('History', 'Lịch sử')}</h4>
-        <ul class="history">${(rec.history || []).slice().reverse().map((h) => html`<li><b>${({ created: tr('Created', 'Tạo'), edited: tr('Edited', 'Sửa'), voided: tr('Voided', 'Hủy'), restored: tr('Restored', 'Khôi phục'), printed: tr('Printed', 'In'), received: tr('Receipt confirmed', 'Xác nhận nhận hàng'), 'receipt-cleared': tr('Receipt undone', 'Hủy xác nhận nhận hàng') })[h.action] || h.action}</b> · ${fmtDateTime(h.at)}${h.device ? ' · ' + h.device : ''}</li>`)}</ul>
+        <ul class="history">${(rec.history || []).slice().reverse().map((h) => html`<li><b>${({ created: tr('Created', 'Tạo'), edited: tr('Edited', 'Sửa'), voided: tr('Voided', 'Hủy'), restored: tr('Restored', 'Khôi phục'), printed: tr('Printed', 'In'), received: tr('Receipt confirmed', 'Xác nhận nhận hàng'), 'receipt-cleared': tr('Receipt undone', 'Hủy xác nhận nhận hàng') })[h.action] || h.action}</b> · ${fmtDateTime(h.at)}${h.device ? ' · ' + h.device : ''}${h.fields && h.fields.length ? html`<span class="muted small"> · ${tr('changed', 'đã sửa')}: ${h.fields.map(fieldName).join(', ')}</span>` : ''}</li>`)}</ul>
       </div>
     </div>
 

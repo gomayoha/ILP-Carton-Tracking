@@ -336,7 +336,8 @@ export function saveRecord(rec, action = 'edited', { base, check } = {}) {
     changed[k] = k === 'docNo' ? clean(rec[k]) : rec[k] ?? null;
   }
   if (clash.length) throw new SaveRefused([tr(`Someone changed the same part of this record on another phone (${clash.join(', ')}). Your change was NOT saved: close, open the record again and redo it.`, `Có người đã sửa cùng phần này trên máy khác (${clash.join(', ')}). Thay đổi của bạn CHƯA được lưu: đóng, mở lại chứng từ và làm lại.`)]);
-  const h = historyEntry(action);
+  // The history names what was changed (review N12: an audit trail when, e.g., a scan moves to another carton).
+  const h = historyEntry(action, Object.keys(changed).length ? { fields: Object.keys(changed).sort() } : {});
   const out = { ...prev, ...changed, rev: (prev.rev || 0) + 1, updatedAtClient: now, history: [...(prev.history || []), h].slice(-50) };
   const errs = check ? check(out) : [];
   if (errs.length) throw new SaveRefused(errs);
@@ -385,15 +386,16 @@ export function deleteRecord(id) {
     .catch((e) => toast(`Sync error: ${e.message || e}`, 'bad', 6000));
 }
 
-// Other active records that scanned cartons belonging to this record (they would lose the carton details).
-// Records that took a carton that was no longer there (two phones offline, review #4). Recomputed only when
-// the records change.
-let conflictKey = '', conflictList = [];
+// Records that no longer add up (two phones offline, review #4, N8, N13), shown in the red banner.
+// Recomputed whenever any record changed: every change (this phone, another phone, the server) puts a NEW
+// record object in the list, so comparing the objects themselves cannot miss one (review N14; counts,
+// revisions and timestamps can repeat when phones work offline).
+let conflictRefs = null, conflictList = [];
 export function conflicts() {
-  let rev = 0, last = 0;
-  for (const r of state.records.values()) { rev += r.rev || 0; last = Math.max(last, r.updatedAtClient || 0, r.updatedAt || 0); }
-  const key = `${state.records.size}:${rev}:${last}`;
-  if (key !== conflictKey) { conflictKey = key; conflictList = stockConflicts([...state.records.values()]); }
+  const refs = [...state.records.values()];
+  if (conflictRefs && refs.length === conflictRefs.length && refs.every((r, i) => r === conflictRefs[i])) return conflictList;
+  conflictRefs = refs;
+  conflictList = stockConflicts(refs);
   return conflictList;
 }
 
@@ -404,6 +406,7 @@ export function dismissRefused() {
   emit();
 }
 
+// Other active records that scanned cartons belonging to this record (they would lose the carton details).
 export function recordsUsingCartonsOf(id, opts) {
   return dependants([...state.records.values()], id, opts);
 }

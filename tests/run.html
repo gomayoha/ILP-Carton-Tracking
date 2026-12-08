@@ -18,7 +18,7 @@
   import { split, notation, packingRows, totals, movementBlocks, recordCartons, fmtWO, validate, handNotation, perCartonNotation, receiptState, hasReceipt, scanGroups, packingListLines, cartonPallet, excelDate, pickFromLines, pickProgress, currentStock, stockByLocation, rackOf, locLabel, cartonLedger, stockDataRows, STOCK_DATA_HEADER, textToLines, linesToTable, docNum, parseDims, docPO, pickSuggest, pickPlan, docSupplier, docNumber, qrInRows, STOCK_IN_HEADER, looseLines, closestCode, supplierStickerRows, supplierEmail, shelfCount, expandLocs, locParts, openingSort, openingChecks, recKind, moveCarton, shelvesAlreadyStocked, qtyText, mergeUnits, scanDecision, returnRoom, UNITS, dependants, checkScans, historyProblems, stockConflicts, recheckRecord, scanIssues } from '../src/model.js';
   import { incrementDocNo, norm, num } from '../src/util.js';
   import { parseScan, cartonPayload, locationPayload } from '../src/qr.js';
-  import { DEFAULT_SETTINGS, state as store, saveRecord, saveChecks, statusBlockers, voidRecord, deleteRecord, __testBackend } from '../src/store.js';
+  import { DEFAULT_SETTINGS, state as store, saveRecord, saveChecks, statusBlockers, voidRecord, deleteRecord, conflicts, __testBackend } from '../src/store.js';
   import { sampleRecords } from '../src/sample.js';
 
   const out = document.getElementById('out');
@@ -557,6 +557,71 @@
     eq('N10: the store itself refuses the void (not only the screen)', [!!tryErr(() => voidRecord(issX.id, 'test')), store.records.get(issX.id).status, sent.length], [true, 'active', 0]);
     load(X, issX, cnt);
     eq('N10: the receipt still cannot be voided under the count (its labels)', statusBlockers(X.id, 'void').map((r) => r.id).includes('R3CNT001'), true);
+    store.records = keep; store.settings = keepSet; __testBackend(null);
+  }
+
+  {
+    // ── ChatGPT round 4 counterexamples (synthetic: receipt ABCD1234, 1 Jan 2026, PACK, 200 pcs of X = A + B) ──
+    const RC = { id: 'ABCD1234', type: 'inbound', toWh: 'PACK', supplier: 'S', docNo: 'R4RC', date: '2026-01-01', createdAt: 1, status: 'active', lines: [{ ln: 1, code: 'X', qty: 200, ppc: 100, unit: 'piece', location: 'A0101' }] };
+    const A = 'ABCD1234-1-1', B = 'ABCD1234-1-2';
+    const sc = (cid, qty, extra = {}) => ({ cid, code: 'X', unit: 'piece', qty, full: 100, from: 'ABCD1234', ...extra });
+    const T = (id, extra) => ({ id, docNo: id, type: 'transfer', date: '2026-01-02', createdAt: 2, status: 'active', lines: [], ...extra });
+    const qtyOf = (recs, cid) => currentStock(recs, { withUsed: true }).find((c) => c.cid === cid);
+    const sent = [];
+    __testBackend({ saveRecord: async (r) => { sent.push(r.id); }, patchRecord: async (id) => { sent.push(id); } });
+    const keep = store.records, keepSet = store.settings;
+    store.settings = structuredClone(DEFAULT_SETTINGS);
+    const load = (...recs) => { store.records = new Map(recs.map((r) => [r.id, structuredClone(r)])); sent.length = 0; };
+    const tryErr = (f) => { try { f(); return null; } catch (e) { return e.errors ? e.errors.join(' ') : String(e.message || e); } };
+    const create = (r) => tryErr(() => saveRecord({ ...r, createdAt: undefined }, 'created', { check: (c) => saveChecks(c) }));
+
+    // N11: a plain transfer to Production is not an issue; no GR return may come out of it
+    const plain = T('R4TRPL01', { fromWh: 'PACK', toWh: 'PRO', scans: [sc(A, 100)] });
+    const fake = T('R4RTFK01', { ret: true, reqNo: 'FAKE', fromWh: 'PRO', toWh: 'PACK', date: '2026-01-03', createdAt: 3, scans: [sc(A, 30, { full: 100 })] });
+    load(RC, plain);
+    eq('N11: return under an invented GR after a plain transfer to PRO → refused (store + saveChecks)', [/at most 0/.test(create(fake) || ''), store.records.has('R4RTFK01')], [true, false]);
+    eq('N11: room after a plain transfer = 0', returnRoom([RC, plain], A, 'PACK', 'PRO', null, 'FAKE').room, 0);
+    const wholeB = T('R4ISB001', { issue: true, reqNo: 'GR1', fromWh: 'PACK', toWh: 'PRO', scans: [sc(B, 100)] });
+    eq('N11: an issue of another unit (B) under GR1 gives A no room', returnRoom([RC, plain, wholeB], A, 'PACK', 'PRO', null, 'GR1').room, 0);
+    const wholeA = T('R4ISA001', { issue: true, reqNo: 'GR1', fromWh: 'PACK', toWh: 'PRO', scans: [sc(A, 100)] });
+    eq('N11: voided issue → no room', returnRoom([RC, { ...wholeA, status: 'void' }], A, 'PACK', 'PRO', null, 'GR1').room, 0);
+    eq('N11 control: valid issue of A under GR1 → 100 can come back', returnRoom([RC, wholeA], A, 'PACK', 'PRO', null, 'GR1').room, 100);
+    eq('N11: replay of the invented return (e.g. synced from an old phone) → A stays at PRO, listed as a conflict', [qtyOf([RC, plain, fake], A).wh, stockConflicts([RC, plain, fake]).map((p) => [p.rec.id, p.why])], ['PRO', [['R4RTFK01', 'returnOver']]]);
+
+    // N13: two phones offline each return the same 30 under GR1
+    const is30 = T('R4IS3001', { issue: true, reqNo: 'GR1', fromWh: 'PACK', toWh: 'PRO', scans: [sc(A, 30)] });
+    const rt = (id, q, ca) => T(id, { ret: true, reqNo: 'GR1', fromWh: 'PRO', toWh: 'PACK', date: '2026-01-03', createdAt: ca, scans: [sc(A, q, { full: 30, onShelf: true })] });
+    const r1 = rt('R4RT0001', 30, 5), r2 = rt('R4RT0002', 30, 6);
+    eq('N13: two offline returns of 30 → A = 100, not 130', qtyOf([RC, is30, r1, r2], A).qty, 100);
+    eq('N13: the later return is listed (had 0, took 30)', stockConflicts([RC, is30, r1, r2]).map((p) => [p.rec.id, p.why, p.had, p.took]), [['R4RT0002', 'returnOver', 0, 30]]);
+    eq('N13: same result in the other arrival order', [qtyOf([RC, r2, r1, is30], A).qty, stockConflicts([RC, r2, is30, r1]).map((p) => p.rec.id)], [100, ['R4RT0002']]);
+    const p1 = rt('R4RT0003', 20, 5), p2 = rt('R4RT0004', 20, 6);
+    eq('N13: 20 + 20 against 30 → A = 100, second return had 10, took 20', [qtyOf([RC, is30, p1, p2], A).qty, stockConflicts([RC, is30, p1, p2]).map((p) => [p.rec.id, p.had, p.took])], [100, [['R4RT0004', 10, 20]]]);
+    eq('N13 control: one return of 30 → 100, no conflict', [qtyOf([RC, is30, r1], A).qty, stockConflicts([RC, is30, r1])], [100, []]);
+    load(RC, is30);
+    eq('N13 control: the same two returns through the store one after the other → second refused', [create(r1), /at most 0/.test(create({ ...r2, id: 'R4RT0005', docNo: 'R4RT0005' }) || '')], [null, true]);
+    const usedRt = (id, ca) => T(id, { ret: true, reqNo: 'GR1', fromWh: 'PRO', toWh: 'PACK', date: '2026-01-03', createdAt: ca, scans: [sc(A, 40, { full: 100 })] });
+    eq('N13: a whole unit returned twice offline (40 + 40 left) → A = 40, second listed', [qtyOf([RC, wholeA, usedRt('R4RTU001', 5), usedRt('R4RTU002', 6)], A).qty, stockConflicts([RC, wholeA, usedRt('R4RTU001', 5), usedRt('R4RTU002', 6)]).map((p) => p.rec.id)], [40, ['R4RTU002']]);
+
+    // N12: old problems: a yes/no problem is excused only while its movement is unchanged
+    const shFR = { id: 'R4SHFR01', docNo: 'R4SHFR01', type: 'shipment', customer: 'C', fromWh: 'FR', date: '2026-01-04', createdAt: 4, status: 'active', pick: [{ code: 'X', qty: 100 }], scans: [sc(A, 30)] };
+    const hp = (edited) => historyProblems([RC, edited], shFR.id, [RC, shFR]).filter((p) => p.self).length;
+    eq('N12 control: old wrong-warehouse shipment, note-only edit → allowed', hp({ ...shFR, remark: 'n' }), 0);
+    eq('N12: the same wrong-warehouse scan raised from 30 to 90 → refused', hp({ ...shFR, scans: [sc(A, 90)] }), 1);
+    eq('N12: the wrong-warehouse scan moved from A to B → refused', hp({ ...shFR, scans: [sc(B, 30)] }), 1);
+    eq('N12: lowered from 30 to 10 (still wrong warehouse) → refused: fix the warehouse first', hp({ ...shFR, scans: [sc(A, 10)] }), 1);
+    const shOver = { ...shFR, id: 'R4SHOV01', docNo: 'R4SHOV01', fromWh: 'PACK', pick: [{ code: 'X', qty: 20 }], scans: [sc(A, 30)] };
+    eq('N12: pick overage 10 moved from carton A to B (same 10 over) → allowed (numbers), the edit is logged', historyProblems([RC, { ...shOver, scans: [sc(B, 30)] }], shOver.id, [RC, shOver]).filter((p) => p.self).length, 0);
+    load(RC, shOver);
+    tryErr(() => saveRecord({ ...shOver, scans: [sc(B, 30)] }, 'edited', { base: structuredClone(shOver), check: (c) => saveChecks(c) }));
+    eq('N12: history names what the edit changed', store.records.get(shOver.id).history.slice(-1)[0].fields, ['scans']);
+
+    // N14: the banner list is recomputed when a record changes, even with the same revision and times
+    const shp = { id: 'R4SHC001', docNo: 'R4SHC001', type: 'shipment', customer: 'C', fromWh: 'PACK', date: '2026-01-04', createdAt: 4, updatedAtClient: 4, rev: 3, status: 'active', pick: [{ code: 'X', qty: 100 }], scans: [sc(A, 30)] };
+    load(RC, shp);
+    const c0 = conflicts().length;
+    store.records.set(shp.id, { ...shp, pick: [{ code: 'X', qty: 10 }] }); // same rev, same timestamps
+    eq('N14: same-revision change → banner list matches a fresh calculation', [c0, conflicts().length, stockConflicts([...store.records.values()]).length], [0, 1, 1]);
     store.records = keep; store.settings = keepSet; __testBackend(null);
   }
 

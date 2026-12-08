@@ -665,7 +665,7 @@ export function moveCarton(c, r, s) {
     // Part of a unit to Production: the rest stays on its shelf, same QR. A whole unit given to Production
     // is used up (out of stock) unless it comes back later as a leftover.
     if (q > 0 && q < num(c.qty)) { c.qty = round(num(c.qty) - q, 3); c.opened = true; return; }
-    Object.assign(c, { wh: r.toWh, loc: '', used: { date: r.date, req: r.reqNo || '', recId: r.id } }); return;
+    Object.assign(c, { wh: r.toWh, loc: '', used: { date: r.date, req: r.reqNo || '', recId: r.id, from: r.fromWh } }); return;
   }
   if (r.ret) {
     // Leftovers back from Production. A unit that never left the shelf (only part was taken) gets the
@@ -694,10 +694,43 @@ export function currentStock(records, { withUsed = false, onProblem = null } = {
     for (const c of recordCartons(r)) now.set(c.id, { cid: c.id, code: c.code, ref: c.ref || '', desc: c.desc || '', unit: c.unit, qty: c.qty, wh: r.toWh, loc: normLoc(c.location), date: r.date, inDate: c.stockInDate || r.date, recId: r.id });
   }
   const left = new Map(); // cid → record that took it out of stock
+  // Pieces given out under each GR from a unit that stayed on its shelf, not back yet: cid|warehouse → { GR: qty }.
+  // A return can only bring back what is still outstanding at that moment (review N11, N13): two phones
+  // offline each returning the same 30 → the later return is capped (nothing extra in stock) and reported.
+  const owed = new Map();
+  const grKey = (v) => clean(v).toUpperCase();
   for (const r of live) {
     const takes = r.type === 'shipment' || (r.type === 'transfer' && !r.ret);
-    for (const s of r.scans || []) {
+    for (const s0 of r.scans || []) {
+      let s = s0;
       const c = now.get(s.cid);
+      if (c && r.type === 'transfer' && r.issue && !c.used && c.wh === r.fromWh) {
+        const q = num(s.qty);
+        if (q > 0 && q < num(c.qty)) { const k = s.cid + '|' + r.fromWh, m = owed.get(k) || {}; m[grKey(r.reqNo)] = round((m[grKey(r.reqNo)] || 0) + q, 3); owed.set(k, m); }
+      }
+      if (r.type === 'transfer' && r.ret) {
+        const gr = grKey(r.reqNo);
+        const typed = s.qty !== undefined && s.qty !== null && s.qty !== '';
+        let room = 0;
+        if (!c) room = 0;
+        else if (c.used) room = c.used.from === r.toWh && (!gr || grKey(c.used.req) === gr) ? num(c.qty) : 0;
+        else if (c.wh === r.toWh) {
+          const m = owed.get(s.cid + '|' + r.toWh) || {};
+          room = gr ? num(m[gr]) : Object.values(m).reduce((a, v) => a + num(v), 0); // no GR: older returns only
+        }
+        const want = c && c.used && !typed ? num(c.qty) : num(s.qty);
+        if (want > room + 1e-9) {
+          if (onProblem) onProblem({ rec: r, cid: s.cid, why: 'returnOver', had: round(room, 3), took: round(want, 3) });
+          if (!(room > 0)) continue; // nothing may come back: the carton stays where it is
+          s = { ...s, qty: room };
+        }
+        if (c && !c.used && c.wh === r.toWh) {
+          const k = s.cid + '|' + r.toWh, m = owed.get(k) || {};
+          let back = num(s.qty);
+          for (const g of gr ? [gr] : Object.keys(m)) { const t = Math.min(back, num(m[g])); m[g] = round(num(m[g]) - t, 3); back = round(back - t, 3); }
+          owed.set(k, m);
+        }
+      }
       if (onProblem && takes) {
         if (!c) { if (left.has(s.cid)) onProblem({ rec: r, cid: s.cid, why: 'gone', by: left.get(s.cid) }); }
         else if (c.used) onProblem({ rec: r, cid: s.cid, why: 'used', by: live.find((x) => x.id === c.used.recId) });
@@ -780,18 +813,23 @@ export function checkScans(rec, stock, opts = {}) {
 // The same checks as stable codes (review round 3): { key, d, msg }. `key` names the problem and the carton or
 // item, `d` is how far off it is, so a problem a record already had can be told apart from a new or worse one
 // even when the wording or the numbers in the message change.
+const NUMERIC_ISSUES = new Set(['over', 'retOver', 'pickOver', 'pickNot']);
 export function scanIssues(rec, stock, { rooms = {} } = {}) {
   if (rec.count) return [];
   const errors = [];
-  const add = (key, d, en, vi) => errors.push({ key, d: round(num(d), 3), msg: tr(en, vi) });
+  // sig = the movement behind a yes/no problem (carton, quantity, item, unit, warehouses): an old problem of
+  // that kind is only excused while the movement stays exactly the same (review N12).
+  let sig = '';
+  const add = (key, d, en, vi) => errors.push({ key, d: round(num(d), 3), sig, msg: tr(en, vi) });
   const byId = new Map(stock.map((c) => [c.cid, c]));
   const seen = new Set();
   const got = new Map();
   for (const s of rec.scans || []) {
-    if (seen.has(s.cid)) { add('dup|' + s.cid, 1, `Carton ${s.cid} is scanned twice.`, `Thùng ${s.cid} bị quét hai lần.`); continue; }
+    if (seen.has(s.cid)) { sig = JSON.stringify([s.cid, (rec.scans || []).filter((x) => x.cid === s.cid).map((x) => x.qty ?? null)]); add('dup|' + s.cid, 1, `Carton ${s.cid} is scanned twice.`, `Thùng ${s.cid} bị quét hai lần.`); continue; }
     seen.add(s.cid);
     const c = byId.get(s.cid);
     const q = s.qty === undefined || s.qty === null ? (c ? num(c.qty) : 0) : num(s.qty);
+    sig = JSON.stringify([s.cid, s.qty ?? null, s.code || '', s.unit || '', rec.fromWh || '', rec.toWh || '', rec.loc || '', rec.reqNo || '']);
     got.set(s.code, round((got.get(s.code) || 0) + q, 3));
     // The carton must still be the item and unit it was scanned as (its line may have been changed since, review #6).
     if (c && (rec.ret || !c.used) && s.code && c.code !== s.code) add('code|' + s.cid, 1, `Carton ${s.cid} was scanned as ${s.code} but is now ${c.code}. Scan it again.`, `Thùng ${s.cid} được quét là ${s.code} nhưng nay là ${c.code}. Hãy quét lại.`);
@@ -806,6 +844,7 @@ export function scanIssues(rec, stock, { rooms = {} } = {}) {
     if (where && c.wh !== where) add('wh|' + s.cid, 1, `Carton ${s.cid} is in ${c.wh}, not ${where}. Remove it or change the warehouse back.`, `Thùng ${s.cid} đang ở kho ${c.wh}, không phải ${where}. Xóa thùng hoặc đổi lại kho.`);
     if (rec.type !== 'putaway' && q > num(c.qty)) add('over|' + s.cid, q - num(c.qty), `Carton ${s.cid}: ${fmtQ(q)} taken but only ${fmtQ(c.qty)} in it.`, `Thùng ${s.cid}: lấy ${fmtQ(q)} nhưng chỉ còn ${fmtQ(c.qty)}.`);
   }
+  sig = '';
   if ((rec.pick || []).length && rec.type === 'shipment') {
     const want = new Map(rec.pick.map((p) => [p.code, num(p.qty)]));
     for (const [code, q] of got) {
@@ -830,9 +869,11 @@ export function returnRoom(records, cid, toWh, fromWh = 'PRO', stockWithUsed = n
   const grOf = (r) => clean(r.reqNo).toUpperCase();
   const sameGr = (r) => grOf(r) === gr;
   if (now.used || now.wh === fromWh) {
-    // At Production: it goes back only to the warehouse it was issued from, under its own GR (review #19).
+    // At Production: it comes back only if an active issue under THIS GR gave it out from the warehouse it
+    // goes back to (review #19, N11). A unit moved to Production by a plain transfer is not a leftover: it
+    // goes back with a transfer.
     const iss = now.used && records.find((r) => r.id === now.used.recId);
-    if (iss && (iss.fromWh !== toWh || !sameGr(iss))) return { room: 0, onShelf: false, now };
+    if (!iss || !iss.issue || iss.status === 'void' || iss.deleted || iss.fromWh !== toWh || !sameGr(iss)) return { room: 0, onShelf: false, now };
     return { room: num(now.qty), onShelf: false, now };
   }
   if (now.wh !== toWh) return { room: 0, onShelf: false, now }; // in some other warehouse: not a leftover
@@ -879,9 +920,12 @@ export function historyProblems(records, id, oldRecords = null) {
     let errs = recheckIssues(D, records);
     const old = oldRecords && oldRecords.find((r) => r.id === D.id);
     if (errs.length && active(old)) {
+      // Numbers (too much taken / returned / picked): the same or smaller is not blamed on this change.
+      // Yes/no problems (wrong warehouse, gone, other item or unit, twice): only while the movement behind
+      // them is exactly as it was; any change to it must fix the problem first (review N12).
       const was = new Map();
-      for (const x of recheckIssues(old, oldRecords)) was.set(x.key, Math.max(was.get(x.key) ?? -1, x.d));
-      errs = errs.filter((x) => !was.has(x.key) || x.d > was.get(x.key) + 1e-9);
+      for (const x of recheckIssues(old, oldRecords)) was.set(x.key, x);
+      errs = errs.filter((x) => { const o = was.get(x.key); if (!o) return true; return NUMERIC_ISSUES.has(x.key.split('|')[0]) ? x.d > o.d + 1e-9 : x.sig !== o.sig; });
     }
     if (errs.length) out.push({ rec: D, errors: errs.map((x) => x.msg), self: D.id === id });
   }
