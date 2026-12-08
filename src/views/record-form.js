@@ -504,7 +504,9 @@ export function RecordForm({ type: typeProp, editId, copyFrom }) {
   const labels = recordCartons(rec).length;
   const printedBefore = editing && editing.printed && editing.printed.labels;
 
-  const save = (andPrint, nextShelf) => {
+  const [busy, setBusy] = useState(false);
+  const save = async (andPrint, nextShelf) => {
+    if (busy) return;
     const clean_ = { ...rec, ...(type === 'putaway' ? { loc: normLoc(rec.loc) } : {}), lines: rec.lines.filter((l) => clean(l.code) || num(l.qty) > 0).map((l) => ({ ...l, code: clean(l.code).toUpperCase() })) };
     if (isCount) {
       // Keep what the count found, as it was at that moment (stock changes later).
@@ -523,8 +525,12 @@ export function RecordForm({ type: typeProp, editId, copyFrom }) {
       return errs;
     } : null });
     let saved;
-    try { saved = saveRecord(editing ? clean_ : { ...clean_, createdAt: undefined }, editing ? 'edited' : 'created', { base: baseRef.current, check }); }
-    catch (e) { setErrors(e.errors || [e.message || String(e)]); window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
+    // Cloud: waits for the server to accept it (posting, one save at a time per warehouse); the screen stays
+    // as it is until then, and on a refusal the work is still here with the reason.
+    setBusy(true);
+    try { saved = await saveRecord(editing ? clean_ : { ...clean_, createdAt: undefined }, editing ? 'edited' : 'created', { base: baseRef.current, check }); }
+    catch (e) { setBusy(false); setErrors(e.errors || [e.message || String(e)]); window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
+    setBusy(false);
     setErrors([]);
     if (!editing) try { localStorage.removeItem(draftKey(dKey)); } catch {}
     else dropEditDraft(rec.id);
@@ -647,9 +653,10 @@ export function RecordForm({ type: typeProp, editId, copyFrom }) {
       </div>
       <div class="form-buttons">
         <${Btn} onClick=${() => { if (editing && JSON.stringify(rec) !== JSON.stringify(baseRef.current) && !confirm(tr('Throw away your changes to this record?', 'Bỏ các thay đổi của chứng từ này?'))) return; if (editing) dropEditDraft(rec.id); history.back(); }}>${tr('Cancel', 'Hủy')}</${Btn}>
-        <${Btn} onClick=${() => save(false)}>${tr('Save', 'Lưu')}</${Btn}>
-        ${type === 'putaway' && html`<${Btn} kind="primary" icon="shelf" onClick=${() => save(false, true)}>${isCount ? tr('Save & count next shelf', 'Lưu & kiểm kệ tiếp theo') : tr('Save & next shelf', 'Lưu & kệ tiếp theo')}</${Btn}>`}
-        ${labels > 0 && html`<${Btn} kind="primary" icon="printer" onClick=${() => save(true)}>${tr('Save & print labels', 'Lưu & in nhãn')}</${Btn}>`}
+        ${busy && html`<span class="posting" role="status">${tr('Saving… waiting for the server to accept it', 'Đang lưu… chờ máy chủ chấp nhận')}</span>`}
+        <${Btn} onClick=${() => save(false)} disabled=${busy}>${tr('Save', 'Lưu')}</${Btn}>
+        ${type === 'putaway' && html`<${Btn} kind="primary" icon="shelf" disabled=${busy} onClick=${() => save(false, true)}>${isCount ? tr('Save & count next shelf', 'Lưu & kiểm kệ tiếp theo') : tr('Save & next shelf', 'Lưu & kệ tiếp theo')}</${Btn}>`}
+        ${labels > 0 && html`<${Btn} kind="primary" icon="printer" disabled=${busy} onClick=${() => save(true)}>${tr('Save & print labels', 'Lưu & in nhãn')}</${Btn}>`}
       </div>
     </div>
     ${scanOpen && html`<${ScanModal} recRef=${recRef} setRec=${setRec} onClose=${() => setScanOpen(false)} />`}

@@ -174,6 +174,43 @@ export function patchRecord(id, fields, { inc = [], push = null } = {}) {
   return track(fs.updateDoc(fs.doc(db, 'records', id), data), { id, kind: 'change', data: { ...fields, ...(inc.length ? { printedPlusOne: inc } : {}), ...(push ? { historyLine: push } : {}) } });
 }
 
+// Posting (see postWrite in store.js): the record and the counter of every warehouse it touches are written
+// in ONE server transaction, only if this phone has already received the latest posting of those warehouses
+// (`known`). Otherwise it throws { behind: { warehouse: latest } } and nothing is written. `key` makes a retry
+// after a lost answer safe: if the record already carries this key, the earlier try went through.
+// Needs a connection (transactions never run from the offline cache). Resolves with { post }.
+export function post({ id, whs, known, key, create, replace, data, push }) {
+  const { runTransaction, doc, serverTimestamp, increment, arrayUnion } = fs;
+  pending += 1; hooks.onStatus({ pending });
+  const fail = (what, extra) => Object.assign(new Error(what), extra);
+  return runTransaction(db, async (tx) => {
+    const rRef = doc(db, 'records', id);
+    const hRefs = whs.map((w) => doc(db, 'heads', w));
+    const heads = [];
+    for (const h of hRefs) heads.push(await tx.get(h));
+    const r = await tx.get(rRef);
+    const cur = r.exists() ? r.data() : null;
+    if (cur && cur.postKey === key) return { post: cur.post || {}, already: true };
+    const seqs = heads.map((h) => (h.exists() ? h.data().seq || 0 : 0));
+    const behind = {};
+    whs.forEach((w, i) => { if (seqs[i] !== (known[w] || 0)) behind[w] = seqs[i]; });
+    if (Object.keys(behind).length) throw fail('behind', { behind });
+    if (create && cur) throw fail('exists', { exists: true });
+    if (!create && (!cur || cur.deleted)) throw fail('gone', { gone: true });
+    const postMap = { ...((cur && cur.post) || {}) };
+    whs.forEach((w, i) => { postMap[w] = seqs[i] + 1; });
+    if (create || replace) tx.set(rRef, { ...data, id, post: postMap, postKey: key, updatedAt: serverTimestamp() });
+    else {
+      const u = { ...data, id, post: postMap, postKey: key, updatedAt: serverTimestamp(), rev: increment(1) };
+      delete u.printed; delete u.history;
+      if (push) u.history = arrayUnion(push);
+      tx.update(rRef, u);
+    }
+    whs.forEach((w, i) => tx.set(hRefs[i], { seq: seqs[i] + 1, last: id, at: serverTimestamp() }));
+    return { post: postMap };
+  }, { maxAttempts: 5 }).finally(() => { pending -= 1; hooks.onStatus({ pending }); });
+}
+
 const safeId = (code) => String(code).replace(/[/\s]+/g, '_');
 
 export function saveItem(item) {

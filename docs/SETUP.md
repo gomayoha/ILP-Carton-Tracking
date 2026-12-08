@@ -78,6 +78,18 @@ This is the same way your Production Review site is published.
 Ask Claude Code for the change, then commit and push in GitHub Desktop. Every device updates itself the next time the app is opened.
 Claude Code should bump `VERSION` in `sw.js` on every release so phones fetch the new files.
 
+### Releasing v1.11.0 (server posting): rules and app go out together
+
+v1.11.0 makes the server accept stock changes one at a time per warehouse. It needs the new `firestore.rules`. Old app versions cannot save stock changes under the new rules, and the new app cannot save under the old rules. So do both within a few minutes, when nobody is saving:
+
+1. In GitHub Desktop, press **Push** (v1.11.0 goes to GitHub Pages; give it 1–2 minutes).
+2. Straight after, in Firebase → Firestore Database → **Rules**: delete everything, paste the whole new `firestore.rules`, click **Publish**. If login mode is on, swap the comment marks in `allowed()` again before publishing.
+3. On each phone, close and reopen the app (it shows "A new version is ready" once; reopen again if needed). Make one test save, e.g. a stock count of an empty test shelf, and check it shows "Synced".
+
+If a phone still on the old version tries to save stock, the server refuses it and the red "server refused" banner shows. Reopen the app to update, then redo the work.
+
+**Extra cost:** 1 read and 1 write per warehouse a save touches, per save (not per carton). That is a few hundred a day at normal volume, far inside the free plan.
+
 ## Free-plan limits (Firebase Spark)
 
 50,000 reads and 20,000 writes per day, plus 1 GB storage. The app is built to stay far below this: phones only download what changed since they last synced. As a rough guide, 20 users doing a normal day's work use well under 10% of it. If you ever need more, the Blaze plan charges per use (cents per day at this volume) and needs a payment card.

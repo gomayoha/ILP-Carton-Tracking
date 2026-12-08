@@ -85,6 +85,7 @@ export const state = {
   settings: structuredClone(DEFAULT_SETTINGS),
   device: loadDevice(),
   toast: null,
+  posting: 0, // saves waiting for the server's answer
   locked: false, // no connection for LOCK_DELAY ms → the whole app is covered (Yohan, 8 Dec 2026)
 };
 
@@ -287,7 +288,7 @@ function historyEntry(action, extra = {}) {
 
 // Fields an edit never sends: they have their own small updates (receipt, print counts, void / restore), or
 // never change (review #18).
-const NOT_EDITED = ['receipt', 'printed', 'history', 'status', 'voidReason', 'voidedAt', 'lastPrintedAt', 'updatedAt', 'rev', 'updatedAtClient', 'createdAt', 'id', 'type', 'deleted', 'deletedAt'];
+const NOT_EDITED = ['receipt', 'printed', 'history', 'status', 'voidReason', 'voidedAt', 'lastPrintedAt', 'updatedAt', 'rev', 'updatedAtClient', 'createdAt', 'id', 'type', 'deleted', 'deletedAt', 'post', 'postKey'];
 const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 
 // New record: saved whole. Edit: `base` = the record as it was when the form was opened. Only the fields the
@@ -310,7 +311,8 @@ export function saveChecks(cand, { count = false, extra = null } = {}) {
   return errs;
 }
 // Tests only: a fake database that records what would be sent.
-export function __testBackend(b) { backend = b; }
+export function __testBackend(b) { backend = b; seen.clear(); }
+export function __testReceive(list) { hooks.onRecords(list); } // tests only: records arriving from the server
 
 // Saving needs a connection (Yohan, 8 Dec 2026): Wi-Fi or mobile data, and the server must have answered.
 // Without it nothing is saved; the work stays on the screen / as a draft and is saved when the phone is back
@@ -340,23 +342,93 @@ export function lockCheck() {
 export const __lockDelay = (ms) => { lockDelay = ms; }; // tests only
 
 export class SaveRefused extends Error { constructor(errors) { super(errors.join(' ')); this.errors = errors; } }
-export function saveRecord(rec, action = 'edited', { base, check } = {}) {
+
+// ── Posting (ChatGPT round 5, Yohan 8 Dec 2026: "build it now") ─────────────────
+// Every change to stock (new record, edit, void, restore, delete) is accepted by the SERVER one at a time per
+// warehouse. Each warehouse has a counter (heads/{warehouse} in Firestore). A save runs as one server
+// transaction: it reads the counters of the warehouses it touches and is refused if another phone posted in
+// one of them since this phone last heard (two connected phones both seeing 100 and each saving 70). The
+// refused phone waits until it has received the other phone's record, checks its own record again on that
+// fresh stock (saveChecks) and posts again; if the stock is no longer there, the operator gets the reason and
+// the work stays on the screen. The record and the counters are written together or not at all, and the
+// Firestore rules refuse a stock change that does not move the counter with it (firestore.rules).
+// Practice / demo mode (one phone, no shared database) saves directly as before.
+const seen = new Map(); // warehouse → highest posting number this phone has received
+function noteSeen(data) { if (data && data.post) for (const [w, n] of Object.entries(data.post)) if (num(n) > (seen.get(w) || 0)) seen.set(w, num(n)); }
+const whsOf = (...recs) => [...new Set(recs.flatMap((r) => (r ? [r.fromWh, r.toWh] : [])).filter(Boolean))].sort();
+const usePosting = () => state.mode === 'cloud' && !!backend && typeof backend.post === 'function';
+const waitFor = async (ok, ms) => { const end = Date.now() + ms; while (!ok() && Date.now() < end) await new Promise((r) => setTimeout(r, 200)); return ok(); };
+const NETWORK = new Set(['unavailable', 'deadline-exceeded', 'cancelled', 'internal', 'resource-exhausted']);
+export const postingTries = { max: 6, behindWait: 10000, netWait: 15000 }; // tests shorten the waits
+
+// plan() → { out, whs, create, replace, data, push }; it is run again on the latest data before every try.
+// done(stored) puts the accepted record on this phone. Resolves with the stored record, or throws SaveRefused.
+async function postWrite(plan, done) {
+  const key = Date.now().toString(36) + Math.random().toString(36).slice(2, 10); // same key on every retry: a save the server took but never confirmed is not done twice
+  state.posting = (state.posting || 0) + 1; emit();
+  let denied = 0;
+  try {
+    for (let i = 0; i < postingTries.max; i++) {
+      needConnection();
+      const p = plan();
+      const known = Object.fromEntries(p.whs.map((w) => [w, seen.get(w) || 0]));
+      const before = JSON.stringify(known);
+      let res;
+      try {
+        res = await backend.post({ id: p.out.id, whs: p.whs, known, key, create: !!p.create, replace: !!p.replace, data: p.data, push: p.push || null });
+      } catch (e) {
+        if (e && e.behind) { await waitFor(() => Object.entries(e.behind).every(([w, n]) => (seen.get(w) || 0) >= n), postingTries.behindWait); continue; }
+        if (e && e.exists) throw new SaveRefused([tr('This record is already saved. Open it from Records to change it.', 'Chứng từ này đã được lưu. Mở từ Danh sách chứng từ để sửa.')]);
+        if (e && e.gone) throw new SaveRefused([goneText()]);
+        if (e && NETWORK.has(e.code)) { await waitFor(connected, postingTries.netWait); continue; }
+        // Two phones posting in the same instant: the rules refuse the one whose counter was overtaken before the
+        // database can retry it (emulator, 8 Dec 2026). Catch up once and check again, like "behind" above.
+        if (e && e.code === 'permission-denied' && denied++ === 0) { await waitFor(() => JSON.stringify(Object.fromEntries(p.whs.map((w) => [w, seen.get(w) || 0]))) !== before, postingTries.behindWait); continue; }
+        console.error(e);
+        throw new SaveRefused([tr(`The server refused this save (${(e && (e.code || e.message)) || e}). NOTHING was saved; your work is still on the screen. Tell the office.`, `Máy chủ từ chối lưu (${(e && (e.code || e.message)) || e}). CHƯA lưu gì; dữ liệu vẫn còn trên màn hình. Báo văn phòng.`)]);
+      }
+      const stored = { ...p.out, post: { ...(p.out.post || {}), ...(res.post || {}) }, postKey: key };
+      noteSeen(stored);
+      try { done(stored); } catch (e) { console.error(e); } // the server has it: a local follow-up problem never turns it into "not saved"
+      emit();
+      return stored;
+    }
+    throw new SaveRefused([tr('Other phones are saving in this warehouse right now, or the server did not answer. NOTHING was confirmed: check Records in a minute before saving again.', 'Các máy khác đang lưu trong kho này, hoặc máy chủ không trả lời. CHƯA xác nhận lưu: kiểm tra Danh sách chứng từ sau một phút trước khi lưu lại.')]);
+  } finally { state.posting -= 1; emit(); }
+}
+const goneText = () => tr('This record was deleted or voided on another phone. Your change was NOT saved.', 'Chứng từ này đã bị xóa hoặc hủy trên máy khác. Thay đổi của bạn CHƯA được lưu.');
+
+// Cloud: returns a Promise (wait for the server's answer). Practice / demo: returns the record at once.
+export function saveRecord(rec, action = 'edited', opts = {}) {
   needConnection();
+  if (!usePosting()) {
+    const b = buildSave(rec, action, opts);
+    state.records.set(b.out.id, b.out);
+    emit();
+    if (b.create) backend.saveRecord(b.out).catch((e) => toast(`Sync error: ${e.message || e}`, 'bad', 6000));
+    else backend.patchRecord(b.out.id, { ...b.changed, rev: b.out.rev, updatedAtClient: b.out.updatedAtClient }, { push: b.h }).catch((e) => toast(`Sync error: ${e.message || e}`, 'bad', 6000));
+    if (action !== 'voided' && action !== 'printed') learnFromRecord(b.out);
+    return b.out;
+  }
+  return postWrite(() => {
+    const b = buildSave(rec, action, opts);
+    return { out: b.out, whs: whsOf(b.prev, b.out), create: b.create, data: b.create ? b.out : { ...b.changed, updatedAtClient: b.out.updatedAtClient }, push: b.create ? null : b.h };
+  }, (stored) => { state.records.set(stored.id, stored); if (action !== 'voided' && action !== 'printed') learnFromRecord(stored); });
+}
+
+// The record that would be stored (no side effects): run again on the latest data before every posting try.
+function buildSave(rec, action, { base, check } = {}) {
   const now = Date.now();
   const prev = state.records.get(rec.id);
-  const gone = tr('This record was deleted or voided on another phone. Your change was NOT saved.', 'Chứng từ này đã bị xóa hoặc hủy trên máy khác. Thay đổi của bạn CHƯA được lưu.');
   if (action === 'created') {
     if (prev || deletedIds.has(rec.id)) throw new SaveRefused([tr('This record is already saved. Open it from Records to change it.', 'Chứng từ này đã được lưu. Mở từ Danh sách chứng từ để sửa.')]);
     const out = { ...rec, docNo: clean(rec.docNo), createdAt: rec.createdAt || now, updatedAtClient: now, rev: 1, history: [...(rec.history || []), historyEntry('created')].slice(-50) };
+    delete out.post; delete out.postKey;
     const errs = check ? check(out) : [];
     if (errs.length) throw new SaveRefused(errs);
-    state.records.set(out.id, out);
-    emit();
-    backend.saveRecord(out).catch((e) => toast(`Sync error: ${e.message || e}`, 'bad', 6000));
-    learnFromRecord(out);
-    return out;
+    return { out, create: true, prev: null };
   }
-  if (!prev || prev.deleted || deletedIds.has(rec.id) || prev.status === 'void') throw new SaveRefused([gone]);
+  if (!prev || prev.deleted || deletedIds.has(rec.id) || prev.status === 'void') throw new SaveRefused([goneText()]);
   const from = base || prev;
   const changed = {};
   const clash = [];
@@ -371,11 +443,7 @@ export function saveRecord(rec, action = 'edited', { base, check } = {}) {
   const out = { ...prev, ...changed, rev: (prev.rev || 0) + 1, updatedAtClient: now, history: [...(prev.history || []), h].slice(-50) };
   const errs = check ? check(out) : [];
   if (errs.length) throw new SaveRefused(errs);
-  state.records.set(out.id, out);
-  emit();
-  backend.patchRecord(out.id, { ...changed, rev: out.rev, updatedAtClient: now }, { push: h }).catch((e) => toast(`Sync error: ${e.message || e}`, 'bad', 6000));
-  if (action !== 'voided' && action !== 'printed') learnFromRecord(out);
-  return out;
+  return { out, create: false, prev, changed, h };
 }
 
 // What would stop balancing if this record were voided / restored (review #17, #19): other records that
@@ -398,9 +466,25 @@ export function voidRecord(id, reason) {
   const rec = getRecord(id);
   if (!rec) return;
   needConnection();
-  const dep = statusBlockers(id, 'void');
-  if (dep.length) throw new SaveRefused([tr(`Cannot void: it is used by ${dep.map((r) => r.docNo).join(', ')}. Void ${dep.length === 1 ? 'that one' : 'those'} first.`, `Không hủy được: phiếu này được dùng bởi ${dep.map((r) => r.docNo).join(', ')}. Hãy hủy ${dep.length === 1 ? 'phiếu đó' : 'các phiếu đó'} trước.`)]);
-  patch(id, { status: 'void', voidReason: reason, voidedAt: Date.now() }, {}, 'voided');
+  const blocked = () => {
+    const dep = statusBlockers(id, 'void');
+    if (dep.length) throw new SaveRefused([tr(`Cannot void: it is used by ${dep.map((r) => r.docNo).join(', ')}. Void ${dep.length === 1 ? 'that one' : 'those'} first.`, `Không hủy được: phiếu này được dùng bởi ${dep.map((r) => r.docNo).join(', ')}. Hãy hủy ${dep.length === 1 ? 'phiếu đó' : 'các phiếu đó'} trước.`)]);
+  };
+  blocked();
+  return setStatus(id, { status: 'void', voidReason: reason, voidedAt: Date.now() }, 'voided', blocked);
+}
+
+// Void / restore: posted like any stock change (cloud), checked again on the latest data before every try.
+function setStatus(id, fields, action, recheck) {
+  if (!usePosting()) return patch(id, fields, {}, action);
+  return postWrite(() => {
+    const rec = getRecord(id);
+    if (!rec || rec.deleted) throw new SaveRefused([goneText()]);
+    recheck();
+    const h = historyEntry(action);
+    const out = { ...rec, ...fields, rev: (rec.rev || 0) + 1, updatedAtClient: Date.now(), history: [...(rec.history || []), h].slice(-50) };
+    return { out, whs: whsOf(rec), data: { ...fields, updatedAtClient: out.updatedAtClient }, push: h };
+  }, (stored) => state.records.set(id, stored));
 }
 
 // Permanent delete. All details are wiped; only an empty marker is kept so that other devices
@@ -411,11 +495,19 @@ export function deleteRecord(id) {
   const rec = state.records.get(id);
   if (!rec) return;
   needConnection();
-  deletedIds.add(id);
-  state.records.delete(id);
-  emit();
-  backend.saveRecord({ id, type: rec.type, status: 'void', deleted: true, rev: (rec.rev || 0) + 1, deletedAt: Date.now() })
-    .catch((e) => toast(`Sync error: ${e.message || e}`, 'bad', 6000));
+  const marker = (r) => ({ id, type: r.type, status: 'void', deleted: true, rev: (r.rev || 0) + 1, deletedAt: Date.now(), fromWh: r.fromWh || '', toWh: r.toWh || '' });
+  const gone = () => { deletedIds.add(id); state.records.delete(id); };
+  if (!usePosting()) {
+    gone(); emit();
+    backend.saveRecord(marker(rec)).catch((e) => toast(`Sync error: ${e.message || e}`, 'bad', 6000));
+    return;
+  }
+  return postWrite(() => {
+    const r = state.records.get(id);
+    if (!r) throw new SaveRefused([goneText()]);
+    const m = marker(r);
+    return { out: m, whs: whsOf(r), replace: true, data: m };
+  }, gone);
 }
 
 // Records that no longer add up (two phones offline, review #4, N8, N13), shown in the red banner.
@@ -447,9 +539,12 @@ export function restoreRecord(id) {
   const rec = getRecord(id);
   if (!rec) return;
   needConnection();
-  const dep = statusBlockers(id, 'active');
-  if (dep.length) throw new SaveRefused([tr(`Cannot restore: ${dep.map((r) => r.docNo).join(', ')} would no longer add up. Void that first, or keep this one void.`, `Không khôi phục được: ${dep.map((r) => r.docNo).join(', ')} sẽ không còn khớp. Hủy phiếu đó trước, hoặc giữ phiếu này ở trạng thái hủy.`)]);
-  patch(id, { status: 'active', voidReason: '', voidedAt: null }, {}, 'restored');
+  const blocked = () => {
+    const dep = statusBlockers(id, 'active');
+    if (dep.length) throw new SaveRefused([tr(`Cannot restore: ${dep.map((r) => r.docNo).join(', ')} would no longer add up. Void that first, or keep this one void.`, `Không khôi phục được: ${dep.map((r) => r.docNo).join(', ')} sẽ không còn khớp. Hủy phiếu đó trước, hoặc giữ phiếu này ở trạng thái hủy.`)]);
+  };
+  blocked();
+  return setStatus(id, { status: 'active', voidReason: '', voidedAt: null }, 'restored', blocked);
 }
 
 // A small update of only some fields (receipt, print counts, void / restore), shown at once on this phone.
@@ -534,6 +629,7 @@ export function saveDevice(partial) {
 const hooks = {
   onRecords(list) {
     for (const { id, data } of list) {
+      noteSeen(data);
       if (data.deleted) { state.records.delete(id); deletedIds.add(id); continue; }
       if (deletedIds.has(id)) continue;
       // Always take what the database sends: Firestore already includes this phone's own unsent changes in it.

@@ -43,7 +43,7 @@ export function Home() {
 
   const loadSample = async () => {
     for (const r of SAMPLE_ITEMS) { const it = rowToItem(r); if (!s.items.has(it.code)) saveItem(it); }
-    try { for (const r of sampleRecords()) if (!s.records.has(r.id)) saveRecord(r, 'created'); } catch (e) { toast(e.message || String(e), 'bad', 8000); return; }
+    try { for (const r of sampleRecords()) if (!s.records.has(r.id)) await saveRecord(r, 'created'); } catch (e) { toast(e.message || String(e), 'bad', 8000); return; }
     toast(tr('Sample slip 0001955 and packing list IDE0004000 loaded.', 'Đã tải phiếu mẫu 0001955 và packing list IDE0004000.'));
   };
 

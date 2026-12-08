@@ -19,13 +19,44 @@ service cloud.firestore {
       // return request.auth != null;   // LOGIN MODE — swap the comment marks to switch
     }
 
+    // Posting (v1.11.0, 8 Dec 2026): every change to stock is written together with the counter of each
+    // warehouse it touches (heads/{warehouse}), in one transaction, so the server accepts stock changes one
+    // at a time per warehouse and two phones can never both take the same carton.
+    function newData() { return request.resource.data; }
+    function headAfter(wh) { return getAfter(/databases/$(database)/documents/heads/$(wh)).data.seq; }
+    // The record carries the warehouse's new counter value, and that is what the counter holds after the write.
+    function postedAt(wh) { return wh == '' || newData().get('post', {}).get(wh, -1) == headAfter(wh); }
+    function posted(isNew) {
+      return newData().get('postKey', '') is string && newData().get('postKey', '') != ''
+        && (isNew || newData().get('postKey', '') != resource.data.get('postKey', ''))
+        && postedAt(newData().get('fromWh', '')) && postedAt(newData().get('toWh', ''));
+    }
+    // Small updates that never change stock (receipt, print counts, last printed) need no posting.
+    function stockSame() {
+      return !newData().diff(resource.data).affectedKeys().hasAny(['type', 'scans', 'lines', 'status', 'deleted', 'fromWh', 'toWh', 'date', 'createdAt', 'issue', 'ret', 'reqNo', 'count', 'opening', 'loc', 'pick', 'post', 'postKey']);
+    }
+    function validRecord(id) {
+      return newData().id == id
+        && newData().type in ['handoff', 'inbound', 'transfer', 'shipment', 'putaway']
+        && newData().status in ['active', 'void'];
+    }
+
     match /records/{id} {
       allow read: if allowed();
-      allow create, update: if allowed()
-        && request.resource.data.id == id
-        && request.resource.data.type in ['handoff', 'inbound', 'transfer', 'shipment', 'putaway']
-        && request.resource.data.status in ['active', 'void'];
+      allow create: if allowed() && validRecord(id) && posted(true);
+      allow update: if allowed() && validRecord(id) && (posted(false) || stockSame());
       allow delete: if false;
+    }
+
+    // One counter per warehouse: it only goes up by one, and only together with the record that posted it.
+    match /heads/{wh} {
+      allow read: if allowed();
+      allow create: if allowed() && request.resource.data.seq == 1 && linked(wh);
+      allow update: if allowed() && request.resource.data.seq == resource.data.seq + 1 && linked(wh);
+      allow delete: if false;
+    }
+    function linked(wh) {
+      return getAfter(/databases/$(database)/documents/records/$(request.resource.data.last)).data.get('post', {}).get(wh, -1) == request.resource.data.seq;
     }
 
     match /items/{code} {

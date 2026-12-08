@@ -18,7 +18,7 @@
   import { split, notation, packingRows, totals, movementBlocks, recordCartons, fmtWO, validate, handNotation, perCartonNotation, receiptState, hasReceipt, scanGroups, packingListLines, cartonPallet, excelDate, pickFromLines, pickProgress, currentStock, stockByLocation, rackOf, locLabel, cartonLedger, stockDataRows, STOCK_DATA_HEADER, textToLines, linesToTable, docNum, parseDims, docPO, pickSuggest, pickPlan, docSupplier, docNumber, qrInRows, STOCK_IN_HEADER, looseLines, closestCode, supplierStickerRows, supplierEmail, shelfCount, expandLocs, locParts, openingSort, openingChecks, recKind, moveCarton, shelvesAlreadyStocked, qtyText, mergeUnits, scanDecision, returnRoom, UNITS, dependants, checkScans, historyProblems, stockConflicts, recheckRecord, scanIssues } from '../src/model.js';
   import { incrementDocNo, norm, num } from '../src/util.js';
   import { parseScan, cartonPayload, locationPayload } from '../src/qr.js';
-  import { DEFAULT_SETTINGS, state as store, saveRecord, saveChecks, statusBlockers, voidRecord, deleteRecord, conflicts, __testBackend, lockCheck, __lockDelay } from '../src/store.js';
+  import { DEFAULT_SETTINGS, state as store, saveRecord, saveChecks, statusBlockers, voidRecord, deleteRecord, conflicts, __testBackend, lockCheck, __lockDelay, __testReceive, postingTries, restoreRecord } from '../src/store.js';
   import { sampleRecords } from '../src/sample.js';
 
   const out = document.getElementById('out');
@@ -618,6 +618,128 @@
     eq('N16 control: pick 20 → 80 and scan 30 → 80 (within the new list) → allowed', hp(ed(80, 80)), 0);
     const ov = (q) => ({ ...sh, pick: [], scans: [{ ...sh.scans[0], qty: q }] });
     eq('N16 control: an old "more than in the carton" (110 of 100) reduced to 105 → allowed; raised to 130 → refused', [historyProblems([RC, ov(105)], sh.id, [RC, ov(110)]).length, historyProblems([RC, ov(130)], sh.id, [RC, ov(110)]).length], [0, 1]);
+  }
+
+  {
+    // ── Posting: the server accepts stock changes one at a time per warehouse (ChatGPT round 5) ──
+    // A fake server that behaves like firebase.js post(): counter per warehouse, record + counters written
+    // together, refused when the phone has not yet received the latest posting of a warehouse it touches.
+    const mkServer = () => {
+      const sv = { heads: new Map(), docs: new Map(), loseAnswer: 0, calls: 0, saveItem: async () => {}, patchRecord: async () => {}, saveRecord: async () => {} };
+      sv.post = async ({ id, whs, known, key, create, replace, data, push }) => {
+        sv.calls += 1;
+        if (sv.denyOnce) { sv.denyOnce = false; throw Object.assign(new Error('denied'), { code: 'permission-denied' }); } // rules saw the overtaken counter first
+        const cur = sv.docs.get(id) || null;
+        if (cur && cur.postKey === key) return { post: cur.post, already: true };
+        const seqs = whs.map((w) => sv.heads.get(w) || 0);
+        const behind = {}; whs.forEach((w, i) => { if (seqs[i] !== (known[w] || 0)) behind[w] = seqs[i]; });
+        if (Object.keys(behind).length) throw Object.assign(new Error('behind'), { behind });
+        if (create && cur) throw Object.assign(new Error('exists'), { exists: true });
+        if (!create && (!cur || cur.deleted)) throw Object.assign(new Error('gone'), { gone: true });
+        const post = { ...((cur && cur.post) || {}) }; whs.forEach((w, i) => { post[w] = seqs[i] + 1; });
+        const next = create || replace ? { ...data, id, post, postKey: key } : { ...cur, ...data, id, post, postKey: key, rev: (cur.rev || 0) + 1, history: push ? [...(cur.history || []), push] : cur.history };
+        sv.docs.set(id, structuredClone(next)); whs.forEach((w, i) => sv.heads.set(w, seqs[i] + 1));
+        if (sv.loseAnswer > 0) { sv.loseAnswer -= 1; throw Object.assign(new Error('unavailable'), { code: 'unavailable' }); }
+        return { post };
+      };
+      // Another phone saving directly (it has seen everything on the server).
+      sv.other = (rec) => sv.post({ id: rec.id, whs: [rec.fromWh, rec.toWh].filter(Boolean), known: Object.fromEntries([rec.fromWh, rec.toWh].filter(Boolean).map((w) => [w, sv.heads.get(w) || 0])), key: 'other-' + rec.id, create: true, data: { ...rec, rev: 1 } });
+      sv.deliver = (id) => __testReceive([{ id, data: structuredClone(sv.docs.get(id)) }]);
+      return sv;
+    };
+    const keep = store.records, keepSet = store.settings, keepSync = store.sync, keepMode = store.mode, keepTries = { ...postingTries };
+    store.settings = structuredClone(DEFAULT_SETTINGS);
+    store.mode = 'cloud'; store.sync = { ...store.sync, online: true, synced: true };
+    Object.assign(postingTries, { behindWait: 300, netWait: 100 });
+    const tryErrA = async (f) => { try { await f(); return null; } catch (e) { return e.errors ? e.errors.join(' ') : String(e.message || e); } };
+    const RC = { id: 'ABCD1234', type: 'inbound', toWh: 'PACK', supplier: 'S', docNo: 'P-RC', date: '2026-01-01', status: 'active', lines: [{ ln: 1, code: 'X', qty: 200, ppc: 100, unit: 'piece', location: 'A0101' }] };
+    const A = 'ABCD1234-1-1', B = 'ABCD1234-1-2';
+    const ship = (id, cid, q, date = '2026-01-02') => ({ id, docNo: id, type: 'shipment', customer: 'C', fromWh: 'PACK', date, status: 'active', lines: [], scans: [{ cid, code: 'X', unit: 'piece', qty: q, full: 100, from: 'ABCD1234' }] });
+    const save = (r) => saveRecord(r, 'created', { check: (c) => saveChecks(c) });
+    const start = async () => { const sv = mkServer(); __testBackend(sv); store.records = new Map(); await save(RC); return sv; };
+
+    // 1. Two connected phones each ship 70 of carton A (100): the other phone is accepted first
+    let sv = await start();
+    eq('Posting: the receipt is posted (PACK counter 1, record carries it)', [sv.heads.get('PACK'), sv.docs.get('ABCD1234').post], [1, { PACK: 1 }]);
+    await sv.other(ship('PSHIPB01', A, 70));
+    setTimeout(() => sv.deliver('PSHIPB01'), 100); // this phone receives the other phone's shipment a moment later
+    const err1 = await tryErrA(() => save(ship('PSHIPA01', A, 70)));
+    eq('Posting: two phones ship 70 of the same 100 → the second is refused after checking the fresh stock, nothing of it stored', [/only 30 in it/.test(err1 || ''), sv.docs.has('PSHIPA01'), store.records.has('PSHIPA01'), sv.heads.get('PACK')], [true, false, false, 2]);
+
+    // 2. Another phone posted in the same warehouse but on another carton → wait, check again, accepted
+    sv = await start();
+    await sv.other(ship('PSHIPB02', B, 50));
+    setTimeout(() => sv.deliver('PSHIPB02'), 100);
+    const ok2 = await tryErrA(() => save(ship('PSHIPA02', A, 70)));
+    eq('Posting: other carton → this save waits for the other record, checks again and is accepted (counter 3)', [ok2, sv.docs.get('PSHIPA02').post, store.records.get('PSHIPA02').post], [null, { PACK: 3 }, { PACK: 3 }]);
+
+    // 3. The server took the save but the answer was lost → the retry with the same key does not save twice
+    sv = await start();
+    sv.loseAnswer = 1;
+    const ok3 = await tryErrA(() => save(ship('PSHIPA03', A, 40)));
+    eq('Posting: lost answer → retried with the same key, stored once, counter moved once', [ok3, sv.heads.get('PACK'), sv.calls, store.records.has('PSHIPA03')], [null, 2, 3, true]);
+
+    // 4. This phone never receives the other phone's record (listener stuck) → refused, nothing written
+    sv = await start();
+    await sv.other(ship('PSHIPB04', B, 10));
+    const tries = postingTries.max; postingTries.max = 2;
+    const err4 = await tryErrA(() => save(ship('PSHIPA04', A, 10)));
+    postingTries.max = tries;
+    eq('Posting: never caught up → "NOTHING was confirmed", nothing written', [/NOTHING was confirmed/.test(err4 || ''), sv.docs.has('PSHIPA04'), sv.heads.get('PACK')], [true, false, 2]);
+
+    // 5. Void and restore are posted too
+    sv = await start();
+    await save(ship('PSHIPA05', A, 40));
+    await voidRecord('PSHIPA05', 'test');
+    eq('Posting: void goes through the server (status void, counter 3, history line)', [sv.docs.get('PSHIPA05').status, sv.heads.get('PACK'), sv.docs.get('PSHIPA05').history.slice(-1)[0].action], ['void', 3, 'voided']);
+    await restoreRecord('PSHIPA05');
+    eq('Posting: restore too (active, counter 4)', [sv.docs.get('PSHIPA05').status, sv.heads.get('PACK'), store.records.get('PSHIPA05').status], ['active', 4, 'active']);
+
+    // 6. A restore that became wrong while waiting: the other phone shipped the whole carton meanwhile
+    sv = await start();
+    await save(ship('PSHIPA06', A, 40));
+    await voidRecord('PSHIPA06', 'x'); // A back to 100
+    await sv.other(ship('PSHIPB06', A, 100, '2026-01-03'));
+    setTimeout(() => sv.deliver('PSHIPB06'), 100);
+    const err6 = await tryErrA(() => restoreRecord('PSHIPA06'));
+    eq('Posting: restore checked again on the fresh data → refused (the other phone shipped all 100 later), stays void on the server', [/Cannot restore/.test(err6 || ''), sv.docs.get('PSHIPA06').status], [true, 'void']);
+
+    // 7. Edit of a record another phone deleted on the server → refused, nothing recreated
+    sv = await start();
+    await save(ship('PSHIPA07', A, 40));
+    sv.docs.set('PSHIPA07', { ...sv.docs.get('PSHIPA07'), deleted: true });
+    const err7 = await tryErrA(() => saveRecord({ ...store.records.get('PSHIPA07'), remark: 'x' }, 'edited', { base: structuredClone(store.records.get('PSHIPA07')), check: (c) => saveChecks(c) }));
+    eq('Posting: edit of a record deleted elsewhere → refused', [/deleted or voided on another phone/.test(err7 || ''), !!sv.docs.get('PSHIPA07').deleted], [true, true]);
+
+    // 8. No connection → refused before anything is sent
+    sv = await start();
+    store.sync = { ...store.sync, online: false, synced: false };
+    const err8 = await tryErrA(() => save(ship('PSHIPA08', A, 10)));
+    store.sync = { ...store.sync, online: true, synced: true };
+    eq('Posting: no connection → refused, nothing sent', [/No connection/.test(err8 || ''), sv.calls], [true, 1]);
+
+    // 9. Delete is posted and leaves the marker with the warehouse
+    sv = await start();
+    await save(ship('PSHIPA09', A, 10));
+    await voidRecord('PSHIPA09', 'x');
+    await deleteRecord('PSHIPA09');
+    eq('Posting: delete → marker posted (deleted, PACK counter moved), gone from this phone', [!!sv.docs.get('PSHIPA09').deleted, sv.docs.get('PSHIPA09').fromWh, sv.heads.get('PACK'), store.records.has('PSHIPA09')], [true, 'PACK', 4, false]);
+
+    // 10. Same instant: the rules refuse the overtaken phone (permission-denied) → it catches up, checks again,
+    // and the operator gets the real reason; a second refusal is a real one
+    sv = await start();
+    await sv.other(ship('PSHIPB10', A, 70));
+    sv.denyOnce = true;
+    setTimeout(() => sv.deliver('PSHIPB10'), 100);
+    const err10 = await tryErrA(() => save(ship('PSHIPA10', A, 70)));
+    eq('Posting: same instant, rules refuse the overtaken phone → after catching up it says why (only 30 left), nothing stored', [/only 30 in it/.test(err10 || ''), sv.docs.has('PSHIPA10')], [true, false]);
+    sv = await start();
+    sv.post = async () => { throw Object.assign(new Error('denied'), { code: 'permission-denied' }); };
+    const err10b = await tryErrA(() => save(ship('PSHIPA11', A, 10)));
+    eq('Posting: refused again by the server → "The server refused this save", work kept', /server refused this save/.test(err10b || ''), true);
+
+    Object.assign(postingTries, keepTries);
+    store.records = keep; store.settings = keepSet; store.sync = keepSync; store.mode = keepMode; __testBackend(null);
   }
 
   // No connection = the app is covered by the "No connection" screen after a short wait (Yohan, 8 Dec 2026)

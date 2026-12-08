@@ -180,6 +180,7 @@ main { min-height: 60vh; padding-block: 34px 80px; }
 .main-banner { margin-top: 16px; }
 
 .app-body { display: contents; }
+.form-bar .posting { font-size: 13px; opacity: .9; margin-right: 6px; }
 .lock-back { position: fixed; inset: 0; z-index: 200; background: rgb(20 20 18 / .82); display: grid; place-items: center; padding: 16px; overflow: auto; animation: fade .15s ease; }
 .lock-card { background: var(--white); border-radius: 14px; max-width: 520px; width: 100%; padding: 26px 24px 20px; box-shadow: 0 20px 50px rgb(0 0 0 / .35); font-size: 15px; line-height: 1.55; }
 .lock-card > svg { width: 40px; height: 40px; color: var(--bad); }
