@@ -49,14 +49,16 @@ export function RecordsPage({ query }) {
   const label = range === 'today' ? today() : lo ? `${lo} to ${hi === '9999' ? today() : hi}` : 'all';
 
   const copyAll = async () => {
-    const blocks = stockRows(list, s.settings);
+    // Quantities are accepted on the whole history, then filtered (ChatGPT round 6, N23).
+    const blocks = stockRows(list, s.settings, { all: [...s.records.values()] });
     if (!blocks.length) return toast(tr('Nothing to copy.', 'Không có gì để sao chép.'), 'bad');
     if (blocks.length > 1) {
       toast(tr('These records touch more than one warehouse sheet — use "Stock rows .xlsx" to get one sheet per warehouse.', 'Các chứng từ liên quan nhiều kho — dùng "Dòng stock .xlsx" để có mỗi kho một sheet.'), 'bad', 6000);
       return;
     }
     const ok = await copyText(toTSV(blocks[0].rows));
-    toast(ok ? tr(`${blocks[0].rows.length} rows copied for ${blocks[0].wh.code}.`, `Đã sao chép ${blocks[0].rows.length} dòng cho ${blocks[0].wh.code}.`) : tr('Could not copy', 'Không sao chép được'), ok ? 'ok' : 'bad');
+    const nc = blocks.exceptions.length;
+    toast(ok ? tr(`${blocks[0].rows.length} rows copied for ${blocks[0].wh.code}.`, `Đã sao chép ${blocks[0].rows.length} dòng cho ${blocks[0].wh.code}.`) + (nc ? ' ' + tr(`${nc} scan(s) NOT counted (stock problem shown in red): use "Stock rows .xlsx" to see them on the "Not counted" sheet.`, `${nc} lần quét KHÔNG được tính (lỗi tồn kho màu đỏ): dùng "Dòng stock .xlsx" để xem ở sheet "Not counted".`) : '') : tr('Could not copy', 'Không sao chép được'), ok ? (nc ? 'warn' : 'ok') : 'bad', nc ? 9000 : 3200);
   };
 
   const types = [['all', tr('All', 'Tất cả')], ['handoff', typeShort('handoff')], ['inbound', typeShort('inbound')], ['putaway', typeShort('putaway')], ['count', typeShort('count')], ['opening', typeShort('opening')], ['issue', typeShort('issue')], ['return', typeShort('return')], ['transfer', typeShort('transfer')], ['shipment', typeShort('shipment')]];
@@ -81,7 +83,7 @@ export function RecordsPage({ query }) {
       <p><b>${list.length}</b> ${tr('records', 'chứng từ')} · ${sumQty} · ${fmtNum(sumCtn)} ${tr('cartons', 'thùng')}</p>
       <div class="list-actions">
         <${Btn} small icon="copy" onClick=${copyAll} disabled=${!list.length}>${tr('Copy stock rows', 'Sao chép dòng stock')}</${Btn}>
-        <${Btn} small icon="download" onClick=${() => downloadStockRows(list, s.settings, label)} disabled=${!list.length}>${tr('Stock rows .xlsx', 'Dòng stock .xlsx')}</${Btn}>
+        <${Btn} small icon="download" onClick=${() => downloadStockRows(list, s.settings, label, [...s.records.values()])} disabled=${!list.length}>${tr('Stock rows .xlsx', 'Dòng stock .xlsx')}</${Btn}>
         <${Btn} small icon="download" onClick=${() => downloadLines(list, s.settings, label)} disabled=${!list.length}>${tr('All lines .xlsx', 'Tất cả dòng .xlsx')}</${Btn}>
         <${Btn} small onClick=${() => downloadLines(list, s.settings, label, 'csv')} disabled=${!list.length}>CSV</${Btn}>
       </div>

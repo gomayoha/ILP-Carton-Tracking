@@ -1,76 +1,150 @@
 rules_version = '2';
 
-// Firestore security rules for Idea L Pack · Carton Tracking.
-// Copy this whole file into Firebase console → Firestore Database → Rules → Publish.
+// Firestore security rules for Idea L Pack · Carton Tracking (v1.12.0, ChatGPT round 6, 9 Dec 2026).
+// Copy this whole file into Firebase console → Firestore Database → Rules → Publish, together with the
+// app of the same version (docs/SETUP.md). Older app versions can no longer save: that is intended.
 //
-// Pick ONE line inside allowed() below:
-//   OPEN MODE  — anyone who has the app link can read and write (no login).
-//   LOGIN MODE — only staff signed in with an account you created in Firebase → Authentication.
-//                Use together with REQUIRE_LOGIN = true in src/config.js.
+// 1. Every person signs in with their OWN account (Firebase → Authentication) and needs an entry in
+//    staff/{email}: role (operator / supervisor / admin), warehouses, active. The first admin entry is made by
+//    hand in the Firebase console (docs/SETUP.md); after that admins manage the list in the app (Settings).
+// 2. Every stock change (new record, edit, void, restore) is POSTED: written in one transaction with the counter
+//    of every warehouse it touches (old and new), each counter moving by exactly one and naming this record, and
+//    with the result of the operation (ops/{key}) so a retry can never save it twice.
+// 3. Nothing is ever deleted. Small updates (receipt, print counts) may change only their own fields.
+// 4. Items, the item list, settings and staff accounts can only be changed by the roles allowed to.
 //
-// Records are voided, or "deleted" by overwriting them with an empty marker (deleted: true) so every
-// device sees it. Real document deletes stay blocked for everyone.
+// What these rules can NOT check: whether a carton still holds what a record takes (rules cannot add up
+// quantities). The app checks that on the complete history before posting; a person deliberately sending
+// hand-made requests with a valid account could still record an impossible movement. That last gap needs a
+// server program (Cloud Functions, paid "Blaze" plan) — a decision for Yohan, see docs/SETUP.md.
 
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    function allowed() {
-      return true;                      // OPEN MODE
-      // return request.auth != null;   // LOGIN MODE — swap the comment marks to switch
-    }
+    // ── Who is asking ──────────────────────────────────────────────────────────
+    function signedIn() { return request.auth != null && request.auth.token.email is string; }
+    function email() { return request.auth.token.email.lower(); }
+    function staffPath() { return /databases/$(database)/documents/staff/$(email()); }
+    function staff() { return signedIn() && exists(staffPath()) && get(staffPath()).data.get('active', false) == true; }
+    function role() { return get(staffPath()).data.get('role', 'operator'); }
+    function admin() { return staff() && role() == 'admin'; }
+    function supervisor() { return staff() && role() in ['supervisor', 'admin']; }
+    function canWh(wh) { let me = get(staffPath()).data; return wh == '' || me.get('role', 'operator') == 'admin' || wh in me.get('whs', []); }
 
-    // Posting (v1.11.0, 8 Dec 2026): every change to stock is written together with the counter of each
-    // warehouse it touches (heads/{warehouse}), in one transaction, so the server accepts stock changes one
-    // at a time per warehouse and two phones can never both take the same carton.
-    function newData() { return request.resource.data; }
-    function headAfter(wh) { return getAfter(/databases/$(database)/documents/heads/$(wh)).data.seq; }
-    // The record carries the warehouse's new counter value, and that is what the counter holds after the write.
-    function postedAt(wh) { return wh == '' || newData().get('post', {}).get(wh, -1) == headAfter(wh); }
-    function posted(isNew) {
-      return newData().get('postKey', '') is string && newData().get('postKey', '') != ''
-        && (isNew || newData().get('postKey', '') != resource.data.get('postKey', ''))
-        && postedAt(newData().get('fromWh', '')) && postedAt(newData().get('toWh', ''));
+    // ── Records ────────────────────────────────────────────────────────────────
+    function nd() { return request.resource.data; }
+    function od() { return resource.data; }
+    // The counter of `wh` moves by exactly one in THIS write and names this record; the record carries that
+    // number (post) and adds it to its list (seqs). wh == '' = no warehouse on that side.
+    // (Written with `let` so each counter is read once: Firestore stops after 1,000 steps per request.)
+    function stepped(id, wh, oldSeqs) {
+      let hp = /databases/$(database)/documents/heads/$(wh);
+      let next = (exists(hp) ? get(hp).data.seq : 0) + 1;
+      let after = getAfter(hp).data;
+      return canWh(wh) && after.seq == next && after.last == id
+        && request.resource.data.post[wh] == next
+        && request.resource.data.seqs[wh] == oldSeqs.get(wh, []).concat([next]);
     }
-    // Small updates that never change stock (receipt, print counts, last printed) need no posting.
-    function stockSame() {
-      return !newData().diff(resource.data).affectedKeys().hasAny(['type', 'scans', 'lines', 'status', 'deleted', 'fromWh', 'toWh', 'date', 'createdAt', 'issue', 'ret', 'reqNo', 'count', 'opening', 'loc', 'pick', 'post', 'postKey']);
+    function step(id, wh, oldSeqs) { return wh == '' || stepped(id, wh, oldSeqs); }
+    function whOk(w) { return w is string && w.size() > 0 && w.size() <= 20; }
+    function fromWh() { return nd().get('fromWh', ''); }
+    function toWh() { return nd().get('toWh', ''); }
+    // Each kind of record names the warehouses it moves stock between.
+    function ends() {
+      return (nd().type == 'shipment' && (whOk(fromWh()) || nd().get('scans', []).size() == 0) && toWh() == '')
+        || (nd().type in ['inbound', 'putaway'] && whOk(toWh()) && fromWh() == '')
+        || (nd().type in ['handoff', 'transfer'] && whOk(fromWh()) && whOk(toWh()) && fromWh() != toWh());
     }
     function validRecord(id) {
-      return newData().id == id
-        && newData().type in ['handoff', 'inbound', 'transfer', 'shipment', 'putaway']
-        && newData().status in ['active', 'void'];
+      return nd().id == id
+        && nd().type in ['handoff', 'inbound', 'transfer', 'shipment', 'putaway']
+        && nd().status in ['active', 'void']
+        && nd().get('deleted', false) == false
+        && ends()
+        && nd().postKey is string && nd().postKey.size() >= 8
+        && nd().postBy == email();
+    }
+    // A stock change: new operation key, every warehouse (new and old) stepped.
+    function postedNew(id) {
+      return validRecord(id) && step(id, fromWh(), {}) && step(id, toWh(), {});
+    }
+    // Old and new warehouses are all stepped; a warehouse on both sides is checked once.
+    function postedEdit(id) {
+      let f = fromWh();
+      let t = toWh();
+      let of = resource.data.get('fromWh', '');
+      let ot = resource.data.get('toWh', '');
+      let os = resource.data.get('seqs', {});
+      return validRecord(id) && request.resource.data.type == resource.data.type && resource.data.get('deleted', false) == false
+        && request.resource.data.postKey != resource.data.get('postKey', '')
+        && step(id, f, os) && step(id, t, os)
+        && (of == f || of == t || step(id, of, os)) && (ot == f || ot == t || step(id, ot, os));
+    }
+    // Small updates that never change stock: only their own fields, revision +1, history only grows by one line.
+    function only(keys) { return nd().diff(od()).affectedKeys().hasOnly(keys); }
+    function revUp() { return nd().get('rev', 0) == od().get('rev', 0) + 1; }
+    function historyGrows() {
+      return nd().get('history', []).hasAll(od().get('history', []))
+        && nd().get('history', []).size() <= od().get('history', []).size() + 1;
+    }
+    function printUpdate() { return only(['printed', 'lastPrintedAt', 'updatedAt', 'rev', 'updatedAtClient']) && revUp(); }
+    function receiptUpdate() {
+      return only(['receipt', 'receivedBy', 'history', 'updatedAt', 'rev', 'updatedAtClient']) && revUp() && historyGrows()
+        && od().get('deleted', false) == false && canWh(od().get('toWh', ''));
     }
 
     match /records/{id} {
-      allow read: if allowed();
-      allow create: if allowed() && validRecord(id) && posted(true);
-      allow update: if allowed() && validRecord(id) && (posted(false) || stockSame());
+      allow read: if staff();
+      allow create: if staff() && postedNew(id);
+      allow update: if staff() && (postedEdit(id) || printUpdate() || receiptUpdate());
       allow delete: if false;
     }
 
-    // One counter per warehouse: it only goes up by one, and only together with the record that posted it.
-    match /heads/{wh} {
-      allow read: if allowed();
-      allow create: if allowed() && request.resource.data.seq == 1 && linked(wh);
-      allow update: if allowed() && request.resource.data.seq == resource.data.seq + 1 && linked(wh);
-      allow delete: if false;
-    }
+    // ── Counters: up by one, only together with the record that posted it ──────
     function linked(wh) {
-      return getAfter(/databases/$(database)/documents/records/$(request.resource.data.last)).data.get('post', {}).get(wh, -1) == request.resource.data.seq;
+      let rp = /databases/$(database)/documents/records/$(request.resource.data.last);
+      let after = getAfter(rp).data;
+      return after.post[wh] == request.resource.data.seq
+        && after.postKey != (exists(rp) ? get(rp).data.get('postKey', '') : '');
     }
-
-    match /items/{code} {
-      allow read, create, update: if allowed();
+    match /heads/{wh} {
+      allow read: if staff();
+      allow create: if staff() && nd().keys().hasOnly(['seq', 'last', 'at']) && nd().seq == 1 && linked(wh);
+      allow update: if staff() && nd().keys().hasOnly(['seq', 'last', 'at']) && nd().seq == od().seq + 1 && linked(wh);
       allow delete: if false;
     }
 
-    // Imported item master (replaced as a whole on each import).
-    match /itemChunks/{id} {
-      allow read, write: if allowed();
+    // ── Operation results: written once, with the record they posted ──────────
+    match /ops/{key} {
+      allow read: if staff();
+      allow create: if staff() && nd().keys().hasOnly(['id', 'post', 'sig', 'by', 'at']) && nd().by == email()
+        && getAfter(/databases/$(database)/documents/records/$(nd().id)).data.postKey == key
+        && (!exists(/databases/$(database)/documents/records/$(nd().id))
+            || get(/databases/$(database)/documents/records/$(nd().id)).data.get('postKey', '') != key);
+      allow update, delete: if false;
     }
 
+    // ── Master data and settings ──────────────────────────────────────────────
+    match /items/{code} {
+      allow read: if staff();
+      allow create, update: if staff();   // carton size / weights learned from saved records
+      allow delete: if false;
+    }
+    match /itemChunks/{id} {                // the imported item list
+      allow read: if staff();
+      allow create, delete: if supervisor();
+      allow update: if false;
+    }
     match /meta/{id} {
-      allow read, create, update: if allowed();
+      allow read: if staff();
+      allow create, update: if (id == 'settings' && admin()) || (id == 'itemMaster' && supervisor());
+      allow delete: if false;
+    }
+    match /staff/{who} {
+      allow read: if signedIn() && (who == email() || admin());
+      allow create, update: if admin() && who == who.lower()
+        && nd().keys().hasOnly(['role', 'whs', 'name', 'active'])
+        && nd().role in ['operator', 'supervisor', 'admin'] && nd().whs is list && nd().active is bool;
       allow delete: if false;
     }
   }

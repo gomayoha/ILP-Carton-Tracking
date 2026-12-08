@@ -374,7 +374,10 @@ export function warehouse(settings, code) {
 }
 
 // Returns [{ wh, direction, layout, header, rows }] — one block per warehouse sheet to update.
-export function movementBlocks(rec, settings) {
+// `exc` = exceptionMap(movementExceptions(ALL records)): quantities the stock replay did not accept are left out
+// (they are listed separately), so the stock report never gets more than the stock screen (review N23).
+export function movementBlocks(rec0, settings, exc = null) {
+  const rec = acceptedRecord(rec0, exc);
   const from = warehouse(settings, rec.fromWh);
   const to = warehouse(settings, rec.toWh);
   const blocks = [];
@@ -699,7 +702,7 @@ export function currentStock(records, { withUsed = false, onProblem = null } = {
 // (stockConflicts) and the Stock data Excel (cartonLedger) all come from here, so a return that brought back
 // more than was out is capped the same way everywhere. `make(carton, record)` builds the carton entry;
 // `onGone(entry, record)` is told when a carton leaves stock (shipped in full).
-function replayStock(records, { onProblem = null, make, onGone = null }) {
+function replayStock(records, { onProblem = null, make, onGone = null, onMove = null }) {
   const live = [...records].filter((r) => r.status !== 'void' && !r.deleted).sort(recOrder);
   const now = new Map();
   for (const r of live) {
@@ -733,6 +736,7 @@ function replayStock(records, { onProblem = null, make, onGone = null }) {
         const want = c && c.used && !typed ? num(c.qty) : num(s.qty);
         if (want > room + 1e-9) {
           if (onProblem) onProblem({ rec: r, cid: s.cid, why: 'returnOver', had: round(room, 3), took: round(want, 3) });
+          if (onMove) onMove({ rec: r, cid: s.cid, tried: round(want, 3), accepted: round(Math.max(0, room), 3), why: gr ? 'returnOver' : 'noGr' });
           if (!(room > 0)) continue; // nothing may come back: the carton stays where it is
           s = { ...s, qty: room };
         }
@@ -742,11 +746,21 @@ function replayStock(records, { onProblem = null, make, onGone = null }) {
           owed.set(k, m);
         }
       }
-      if (onProblem && takes) {
-        if (!c) { if (left.has(s.cid)) onProblem({ rec: r, cid: s.cid, why: 'gone', by: left.get(s.cid) }); }
-        else if (c.used) onProblem({ rec: r, cid: s.cid, why: 'used', by: live.find((x) => x.id === c.used.recId) });
-        else if (r.fromWh && c.wh !== r.fromWh) onProblem({ rec: r, cid: s.cid, why: 'otherWh', wh: c.wh });
-        else if (s.qty !== undefined && s.qty !== null && s.qty !== '' && num(s.qty) > num(c.qty) + 1e-9) onProblem({ rec: r, cid: s.cid, why: 'tooMuch', had: num(c.qty), took: num(s.qty) });
+      if (takes) {
+        // A take that cannot have happened as recorded (carton already out, used up at Production, in another
+        // warehouse) is not applied and not exported; one that took more than was inside takes what was there.
+        // Both are listed (red banner, "Not counted" sheet) for the office to resolve (ChatGPT round 6, N23).
+        const typedQ = s.qty !== undefined && s.qty !== null && s.qty !== '';
+        const tried = round(typedQ ? num(s.qty) : c ? num(c.qty) : num(s.full), 3);
+        let why = '';
+        if (!c) { if (left.has(s.cid)) { why = 'gone'; if (onProblem) onProblem({ rec: r, cid: s.cid, why, by: left.get(s.cid) }); } else why = 'unknown'; }
+        else if (c.used) { why = 'used'; if (onProblem) onProblem({ rec: r, cid: s.cid, why, by: live.find((x) => x.id === c.used.recId) }); }
+        else if (r.fromWh && c.wh !== r.fromWh) { why = 'otherWh'; if (onProblem) onProblem({ rec: r, cid: s.cid, why, wh: c.wh }); }
+        else if (typedQ && num(s.qty) > num(c.qty) + 1e-9) {
+          if (onProblem) onProblem({ rec: r, cid: s.cid, why: 'tooMuch', had: num(c.qty), took: num(s.qty) });
+          if (onMove) onMove({ rec: r, cid: s.cid, tried, accepted: round(num(c.qty), 3), why: 'tooMuch' });
+        }
+        if (why) { if (onMove && !(typedQ && !(num(s.qty) > 0))) onMove({ rec: r, cid: s.cid, tried, accepted: 0, why }); continue; }
       }
       if (!c) continue;
       const res = moveCarton(c, r, s);
@@ -755,6 +769,29 @@ function replayStock(records, { onProblem = null, make, onGone = null }) {
     }
   }
   return { now, owed };
+}
+
+// Every scan the stock replay did not accept as recorded (ChatGPT round 6, N23): returns beyond what was still
+// out under their GR, returns without a GR, takes of cartons already out / used up / in another warehouse, and
+// takes of more than was inside. Always calculated on the COMPLETE history (never on a selection or a date
+// range), so selecting one record never resets a GR allowance. → [{ rec, cid, tried, accepted, why }]
+export function movementExceptions(records) {
+  const out = [];
+  replayStock(records, { make: (c, r) => ({ cid: c.id, code: c.code, unit: c.unit, qty: c.qty, wh: r.toWh, loc: '' }), onMove: (m) => out.push(m) });
+  return out;
+}
+// Map recId|cid → exception, for movementBlocks.
+export const exceptionMap = (list) => new Map((list || []).map((m) => [m.rec.id + '|' + m.cid, m]));
+// The record as the stock report must see it: every scan at its accepted quantity, scans that moved nothing dropped.
+export function acceptedRecord(rec, exc) {
+  if (!exc || !exc.size || !(rec.scans || []).length) return rec;
+  const scans = [];
+  for (const s of rec.scans) {
+    const m = exc.get(rec.id + '|' + s.cid);
+    if (!m) { scans.push(s); continue; }
+    if (m.accepted > 0) scans.push({ ...s, qty: m.accepted });
+  }
+  return { ...rec, scans };
 }
 
 // Every record that took a carton (or more of it) than was there at that moment, e.g. after two phones
@@ -896,6 +933,34 @@ export function returnRoom(records, cid, toWh, fromWh = 'PRO', stockWithUsed = n
   // the stock replay counts them (review N17: one rule for scanning, saving and the stock figures).
   const owed = (stockWithUsed && stockWithUsed.owed) || currentStock(records, { withUsed: true }).owed;
   return { room: Math.max(0, round(num((owed.get(cid + '|' + toWh) || {})[gr]), 3)), onShelf: true, now };
+}
+
+// Cartons a LATER record already used (moved, shipped, counted, issued, returned) keep what they were then: on the
+// record that made or moved them, their quantity, item and unit can no longer be changed, nor can the carton or
+// scan be removed or the warehouses changed (ChatGPT round 6, N22: an edited receipt silently changed a carton
+// that had already been transferred to another warehouse). Void the later records first, then correct.
+export function lockedChanges(prev, next, records) {
+  if (!prev || !next) return [];
+  const users = (cid) => records.filter((r) => r.id !== prev.id && r.status !== 'void' && !r.deleted
+    && (r.scans || []).some((s) => s.cid === cid) && (String(cid).startsWith(prev.id + '-') || recOrder(prev, r) < 0));
+  const errs = [];
+  const say = (cid, us) => tr(`Carton ${cid} was already used by ${us.map((r) => r.docNo || r.id).join(', ')}: its quantity, item, unit and warehouse can no longer be changed here. Void ${us.length === 1 ? 'that record' : 'those records'} first, then correct this one.`, `Thùng ${cid} đã được dùng bởi ${us.map((r) => r.docNo || r.id).join(', ')}: không thể sửa số lượng, mã hàng, đơn vị và kho ở đây nữa. Hãy hủy ${us.length === 1 ? 'phiếu đó' : 'các phiếu đó'} trước, rồi sửa phiếu này.`);
+  const after = new Map(recordCartons(next).map((c) => [c.id, c]));
+  const whMoved = (prev.fromWh || '') !== (next.fromWh || '') || (prev.toWh || '') !== (next.toWh || '') || (next.status === 'void' && prev.status !== 'void');
+  for (const c of recordCartons(prev)) {
+    const us = users(c.id);
+    if (!us.length) continue;
+    const a = after.get(c.id);
+    if (whMoved || !a || num(a.qty) !== num(c.qty) || a.code !== c.code || (a.unit || '') !== (c.unit || '')) errs.push(say(c.id, us));
+  }
+  const nextScans = new Map((next.scans || []).map((s) => [s.cid, s]));
+  for (const s of prev.scans || []) {
+    const us = users(s.cid);
+    if (!us.length) continue;
+    const n = nextScans.get(s.cid);
+    if (whMoved || !n || JSON.stringify(n.qty ?? null) !== JSON.stringify(s.qty ?? null) || (n.code || '') !== (s.code || '') || (n.unit || '') !== (s.unit || '') || (prev.reqNo || '') !== (next.reqNo || '')) errs.push(say(s.cid, us));
+  }
+  return [...new Set(errs)];
 }
 
 // A record checked at ITS place in the history (review N7): only records before it in the one fixed order

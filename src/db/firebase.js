@@ -13,6 +13,9 @@
 //   itemChunks/{v}_{i}    imported item master, JSON text split into chunks
 //   meta/settings         shared settings (warehouses, number seeds, defaults)
 //   meta/itemMaster       which item master version is current
+//   heads/{warehouse}     posting counter per warehouse (seq, last record, time)
+//   ops/{key}             result of every posted save (record ID, posting numbers): a retry finds it (round 6)
+//   staff/{email}         who may do what: role (operator / supervisor / admin), warehouses, active
 
 import { REQUIRE_LOGIN } from '../config.js';
 
@@ -38,13 +41,22 @@ export async function start(cfg, h, emulatorPort = 0) {
     window.__emu = { fs, db, offline: () => fs.disableNetwork(db), online: () => fs.enableNetwork(db) };
   }
 
-  if (REQUIRE_LOGIN) {
+  // Every person signs in with their own account (ChatGPT round 6, item 1): the database refuses everything
+  // else. What they may do comes from staff/{email}: role and warehouses (set by an admin in Settings).
+  if (REQUIRE_LOGIN || emulatorPort) {
     authApi = await import('../../vendor/firebase-auth.js');
     authInst = authApi.getAuth(app);
+    if (emulatorPort && String(cfg.projectId).startsWith('demo-')) authApi.connectAuthEmulator(authInst, 'http://127.0.0.1:9099', { disableWarnings: true });
     await new Promise((resolve) => {
       let started = false;
-      authApi.onAuthStateChanged(authInst, (user) => {
-        h.onUser(user ? { email: user.email, uid: user.uid } : null);
+      authApi.onAuthStateChanged(authInst, async (user) => {
+        h.onUser(user ? { email: String(user.email || '').toLowerCase(), uid: user.uid } : null);
+        if (user) {
+          let st = null;
+          try { const d = await fs.getDocFromServer(fs.doc(db, 'staff', String(user.email || '').toLowerCase())); st = d.exists() ? d.data() : null; }
+          catch { try { const d = await fs.getDocFromCache(fs.doc(db, 'staff', String(user.email || '').toLowerCase())); st = d.exists() ? d.data() : null; } catch {} }
+          h.onStaff(st && st.active ? { role: st.role || 'operator', whs: st.whs || [], name: st.name || '', active: true } : { role: 'none', whs: [], active: false });
+        }
         h.onNeedLogin(!user);
         if (user && !started) { started = true; resolve(); }
       });
@@ -75,8 +87,9 @@ function onErr(err) {
 
 const tsMillis = (ts) => (ts && typeof ts.toMillis === 'function' ? ts.toMillis() : (typeof ts === 'number' ? ts : 0));
 
-function plain(data) {
-  return { ...data, updatedAt: tsMillis(data.updatedAt) };
+function plain(data, pending = false) {
+  // _pending: this phone's own change, not yet confirmed by the server (shown on the record, round 6 N25).
+  return { ...data, updatedAt: tsMillis(data.updatedAt), ...(pending ? { _pending: true } : {}) };
 }
 
 // Load what this device already has, then listen only for newer changes.
@@ -95,7 +108,7 @@ async function deltaListen(name, cb, trackStatus) {
   } catch { /* empty cache on first run */ }
   const q = maxTs ? fs.query(col, fs.where('updatedAt', '>', maxTs)) : fs.query(col);
   fs.onSnapshot(q, { includeMetadataChanges: true }, (snap) => {
-    const list = snap.docChanges().filter((c) => c.type !== 'removed').map((c) => ({ id: c.doc.id, data: plain(c.doc.data()) }));
+    const list = snap.docChanges().filter((c) => c.type !== 'removed').map((c) => ({ id: c.doc.id, data: plain(c.doc.data(), c.doc.metadata.hasPendingWrites) }));
     if (list.length) cb(list);
     if (trackStatus) hooks.onStatus({ synced: !snap.metadata.fromCache });
   }, onErr);
@@ -174,23 +187,32 @@ export function patchRecord(id, fields, { inc = [], push = null } = {}) {
   return track(fs.updateDoc(fs.doc(db, 'records', id), data), { id, kind: 'change', data: { ...fields, ...(inc.length ? { printedPlusOne: inc } : {}), ...(push ? { historyLine: push } : {}) } });
 }
 
-// Posting (see postWrite in store.js): the record and the counter of every warehouse it touches are written
-// in ONE server transaction, only if this phone has already received the latest posting of those warehouses
-// (`known`). Otherwise it throws { behind: { warehouse: latest } } and nothing is written. `key` makes a retry
-// after a lost answer safe: if the record already carries this key, the earlier try went through.
-// Needs a connection (transactions never run from the offline cache). Resolves with { post }.
-export function post({ id, whs, known, key, create, replace, data, push }) {
+// Posting (see postWrite in store.js): the record, the counter of every warehouse it touches and the result of
+// the operation (ops/{key}) are written in ONE server transaction, only if this phone holds every posting of
+// those warehouses (`known` = the counter as this phone has it, with no gaps). Otherwise it throws
+// { behind: { warehouse: counter } } and nothing is written. `key` = the operation ID: if ops/{key} exists the
+// operation already went through and its result is returned ({ already: true }), so a retry, a reload or a lost
+// answer never saves it twice (round 6, N24). Each posting number is also added to the record's `seqs`, so
+// another phone can tell exactly which postings it is missing (round 6, N20).
+// Needs a connection (transactions never run from the offline cache). Resolves with { post, seqs }.
+export function post({ id, whs, known, key, sig = '', create, data, push }) {
   const { runTransaction, doc, serverTimestamp, increment, arrayUnion } = fs;
   pending += 1; hooks.onStatus({ pending });
   const fail = (what, extra) => Object.assign(new Error(what), extra);
+  const by = authInst && authInst.currentUser ? String(authInst.currentUser.email || '').toLowerCase() : '';
   return runTransaction(db, async (tx) => {
+    const oRef = doc(db, 'ops', key);
     const rRef = doc(db, 'records', id);
+    const op = await tx.get(oRef);
+    if (op.exists()) {
+      const r0 = await tx.get(doc(db, 'records', op.data().id));
+      return { ...op.data(), already: true, rec: r0.exists() ? plain(r0.data()) : null };
+    }
     const hRefs = whs.map((w) => doc(db, 'heads', w));
     const heads = [];
     for (const h of hRefs) heads.push(await tx.get(h));
     const r = await tx.get(rRef);
     const cur = r.exists() ? r.data() : null;
-    if (cur && cur.postKey === key) return { post: cur.post || {}, already: true };
     const seqs = heads.map((h) => (h.exists() ? h.data().seq || 0 : 0));
     const behind = {};
     whs.forEach((w, i) => { if (seqs[i] !== (known[w] || 0)) behind[w] = seqs[i]; });
@@ -198,17 +220,57 @@ export function post({ id, whs, known, key, create, replace, data, push }) {
     if (create && cur) throw fail('exists', { exists: true });
     if (!create && (!cur || cur.deleted)) throw fail('gone', { gone: true });
     const postMap = { ...((cur && cur.post) || {}) };
-    whs.forEach((w, i) => { postMap[w] = seqs[i] + 1; });
-    if (create || replace) tx.set(rRef, { ...data, id, post: postMap, postKey: key, updatedAt: serverTimestamp() });
+    const seqMap = { ...((cur && cur.seqs) || {}) };
+    whs.forEach((w, i) => { postMap[w] = seqs[i] + 1; seqMap[w] = [...(seqMap[w] || []), seqs[i] + 1]; });
+    const stamp = { id, post: postMap, seqs: seqMap, postKey: key, postBy: by, updatedAt: serverTimestamp() };
+    if (create) tx.set(rRef, { ...data, ...stamp });
     else {
-      const u = { ...data, id, post: postMap, postKey: key, updatedAt: serverTimestamp(), rev: increment(1) };
+      const u = { ...data, ...stamp, rev: increment(1) };
       delete u.printed; delete u.history;
       if (push) u.history = arrayUnion(push);
       tx.update(rRef, u);
     }
     whs.forEach((w, i) => tx.set(hRefs[i], { seq: seqs[i] + 1, last: id, at: serverTimestamp() }));
-    return { post: postMap };
+    tx.set(oRef, { id, post: postMap, sig, by, at: Date.now() });
+    return { post: postMap, seqs: seqMap, postBy: by };
   }, { maxAttempts: 5 }).finally(() => { pending -= 1; hooks.onStatus({ pending }); });
+}
+
+// Has operation `key` gone through? → { id, post, sig, at, rec } (rec = the record as the server has it now) or null.
+export async function opResult(key) {
+  const o = await fs.getDocFromServer(fs.doc(db, 'ops', key));
+  if (!o.exists()) return null;
+  const r = await fs.getDocFromServer(fs.doc(db, 'records', o.data().id));
+  return { ...o.data(), rec: r.exists() ? plain(r.data()) : null };
+}
+
+// The records that carry these posting numbers of a warehouse, straight from the server (fills a gap, N20).
+export async function fetchPosted(wh, nums) {
+  const out = [];
+  for (let i = 0; i < nums.length; i += 30) {
+    const q = fs.query(fs.collection(db, 'records'), fs.where(new fs.FieldPath('seqs', wh), 'array-contains-any', nums.slice(i, i + 30)));
+    const snap = await fs.getDocsFromServer(q);
+    snap.forEach((d) => out.push({ id: d.id, data: plain(d.data()) }));
+  }
+  return out;
+}
+
+// The server's counters for these warehouses: { warehouse: seq }.
+export async function readHeads(whs) {
+  const out = {};
+  for (const w of whs) { const h = await fs.getDocFromServer(fs.doc(db, 'heads', w)); out[w] = h.exists() ? h.data().seq || 0 : 0; }
+  return out;
+}
+
+// Staff accounts (admins only; the rules refuse everyone else).
+export async function listStaff() {
+  const snap = await fs.getDocsFromServer(fs.collection(db, 'staff'));
+  const out = [];
+  snap.forEach((d) => out.push({ email: d.id, ...d.data() }));
+  return out.sort((a, b) => a.email.localeCompare(b.email));
+}
+export function saveStaff(email, data) {
+  return fs.setDoc(fs.doc(db, 'staff', String(email).trim().toLowerCase()), { role: data.role, whs: data.whs, name: data.name || '', active: !!data.active });
 }
 
 const safeId = (code) => String(code).replace(/[/\s]+/g, '_');

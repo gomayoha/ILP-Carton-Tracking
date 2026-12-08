@@ -2,7 +2,7 @@
 
 import { html, useState, useEffect, useRef } from '../../vendor/preact-htm.js';
 import { tr } from '../i18n.js';
-import { useStore, getRecord, newRecord, saveRecord, saveChecks, docNoTaken, nextDocNo, findCarton, cartonLocation, toast, state, PRACTICE } from '../store.js';
+import { useStore, getRecord, newRecord, saveRecord, saveChecks, docNoTaken, nextDocNo, findCarton, cartonLocation, toast, state, PRACTICE, newOpKey, opResult, disputed as disputedCarton } from '../store.js';
 import { Icon, Btn, Field, Input, NumInput, Select, ItemPicker, WhSelect, PageHead, Modal, Chip } from '../components.js';
 import { UNITS, FSC, perCartonNotation, handNotation, split, notation, totals, validate, typeName, scanGroups, unitLabel, recordCartons, pickFromLines, pickProgress, pickSuggest, currentStock, locLabel, closestCode, shelfCount, qtyText, openingSort, openingChecks, shelvesAlreadyStocked, OPENING_SUPPLIER, scanDecision, returnRoom, historyProblems, pickPlan } from '../model.js';
 import { num, round, fmtNum, fmtDec, newId, today, clean, go, normLoc } from '../util.js';
@@ -151,6 +151,10 @@ function ScanModal({ recRef, setRec, onClose }) {
     const now = any && (!any.used || cur.ret || cur.count) ? any : undefined;
     if (cur.ret && !clean(cur.reqNo)) { feedback(false); add(`${p.cartonId} — ${tr('NOT taken: type the GR number of the issue first', 'KHÔNG nhận: nhập số GR của phiếu xuất trước')}`, 'bad'); return; }
     const rr = cur.ret ? returnRoom(others, c.id, cur.toWh, cur.fromWh, allStock, cur.reqNo) : null;
+    // A carton with an unresolved stock problem (red banner) does not go out until the office has resolved it
+    // (ChatGPT round 6, N17): its real quantity is not known.
+    const disputed = !cur.count && cur.type !== 'putaway' && !cur.ret && disputedCarton(c.id, cur.id);
+    if (disputed) { feedback(false); add(`${c.code} · ${p.cartonId} — ${tr(`NOT taken: this carton has an unresolved stock problem (${disputed.rec.docNo}). Ask the office to resolve it first.`, `KHÔNG nhận: thùng này có lỗi tồn kho chưa xử lý (${disputed.rec.docNo}). Nhờ văn phòng xử lý trước.`)}`, 'bad'); return; }
     const d = scanDecision(cur, c, now, { gone: !now, room: rr ? rr.room : undefined });
     const tag = `${c.code} · ${p.cartonId}`;
     if (!d.add) {
@@ -466,8 +470,13 @@ export function RecordForm({ type: typeProp, editId, copyFrom }) {
     r.nextLn = r.lines.length ? 2 : 1;
     return r;
   });
+  // One operation ID per save, kept in the draft across retries and reloads (ChatGPT round 6, N24): before saving
+  // again, the server is asked whether this exact operation already went through.
+  if (!rec._op) rec._op = newOpKey();
   const [errors, setErrors] = useState([]);
   const [scanOpen, setScanOpen] = useState(false);
+  const [storageBad, setStorageBad] = useState(false);
+  const [already, setAlready] = useState(null);
   const recRef = useRef(rec);
   recRef.current = rec;
   const type = rec.type;
@@ -477,10 +486,19 @@ export function RecordForm({ type: typeProp, editId, copyFrom }) {
   const dKey = isCount ? 'count' : isOpening ? 'opening' : raw || type;
 
   useEffect(() => {
-    if (!editing) try { localStorage.setItem(draftKey(dKey), JSON.stringify(rec)); } catch {}
-    else if (JSON.stringify(rec) === JSON.stringify(baseRef.current)) dropEditDraft(rec.id);
-    else try { localStorage.setItem(editKey(rec.id), JSON.stringify({ rec, base: baseRef.current, at: Date.now() })); } catch {}
+    // A phone that cannot keep the draft (storage full, private mode) says so: the work would be lost on closing.
+    let ok = true;
+    const { _op, ...plainRec } = rec;
+    if (!editing) try { localStorage.setItem(draftKey(dKey), JSON.stringify(rec)); } catch { ok = false; }
+    else if (JSON.stringify(plainRec) === JSON.stringify(baseRef.current)) dropEditDraft(rec.id);
+    else try { localStorage.setItem(editKey(rec.id), JSON.stringify({ rec, base: baseRef.current, at: Date.now() })); } catch { ok = false; }
+    if (ok !== !storageBad) setStorageBad(!ok);
   }, [rec]);
+  // A restored draft may have been saved already (answer lost, page closed): ask the server once (round 6, N24).
+  useEffect(() => {
+    if (!restored || !rec._op || state.mode !== 'cloud') return;
+    opResult(rec._op).then((r) => { if (r) { setAlready(r); if (editing) dropEditDraft(rec.id); else try { localStorage.removeItem(draftKey(dKey)); } catch {} } });
+  }, [restored]);
 
   if (editId && !editing) return html`<div class="empty"><h4>${tr('Record not found', 'Không tìm thấy chứng từ')}</h4></div>`;
 
@@ -528,7 +546,7 @@ export function RecordForm({ type: typeProp, editId, copyFrom }) {
     // Cloud: waits for the server to accept it (posting, one save at a time per warehouse); the screen stays
     // as it is until then, and on a refusal the work is still here with the reason.
     setBusy(true);
-    try { saved = await saveRecord(editing ? clean_ : { ...clean_, createdAt: undefined }, editing ? 'edited' : 'created', { base: baseRef.current, check }); }
+    try { saved = await saveRecord(editing ? clean_ : { ...clean_, createdAt: undefined }, editing ? 'edited' : 'created', { base: baseRef.current, check, key: rec._op, resume: restored }); }
     catch (e) { setBusy(false); setErrors(e.errors || [e.message || String(e)]); window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
     setBusy(false);
     setErrors([]);
@@ -539,7 +557,7 @@ export function RecordForm({ type: typeProp, editId, copyFrom }) {
       : type === 'putaway' ? tr(`${saved.scans.length} cartons put on ${saved.loc}.`, `Đã xếp ${saved.scans.length} thùng lên ${saved.loc}.`) : tr(`${typeName(type)} ${saved.docNo} saved.`, `Đã lưu ${typeName(type).toLowerCase()} ${saved.docNo}.`));
     if (nextShelf) {
       // Straight on to the next shelf in the same warehouse.
-      const r = newRecord('putaway'); r.toWh = saved.toWh; if (isCount) r.count = true;
+      const r = newRecord('putaway'); r.toWh = saved.toWh; if (isCount) r.count = true; r._op = newOpKey();
       setRec(r); setErrors([]); window.scrollTo(0, 0); setScanOpen(true);
       return;
     }
@@ -577,10 +595,14 @@ export function RecordForm({ type: typeProp, editId, copyFrom }) {
 
   return html`
     <${PageHead} back=${editing ? '#/r/' + rec.id : '#/'} eyebrow=${editing ? tr('Edit', 'Sửa') : tr('New', 'Tạo mới')} title=${titles[0]} sub=${titles[1]} />
-    ${restored && html`<div class="banner info"><${Icon} name="undo" /><div>${editing ? tr('Your unsaved changes to this record were restored from this phone. Save to send them.', 'Đã khôi phục các thay đổi chưa lưu của chứng từ này trên máy. Bấm Lưu để gửi.') : tr('Your unsaved draft was restored.', 'Đã khôi phục bản nháp chưa lưu.')} <button class="link" onClick=${discardDraft}>${editing ? tr('Throw them away', 'Bỏ các thay đổi') : tr('Start fresh instead', 'Bắt đầu lại từ đầu')}</button></div></div>`}
+    ${already && html`<div class="banner info"><${Icon} name="check" /><div><b>${tr('This was already saved', 'Đã được lưu trước đó')}</b> (${new Date(already.at || Date.now()).toLocaleString()}). ${tr('The server has it; nothing more to do.', 'Máy chủ đã có; không cần làm gì thêm.')} <a class="link" href=${'#/r/' + already.id}>${tr('Open the record', 'Mở chứng từ')} →</a></div></div>`}
+    ${storageBad && html`<div class="banner bad"><${Icon} name="alert" /><div><b>${tr('This phone cannot keep a copy of your work', 'Điện thoại này không lưu tạm được dữ liệu')}</b> — ${tr('its storage is full or blocked. Do not close this page before the save is confirmed; free some space on the phone.', 'bộ nhớ đầy hoặc bị chặn. Đừng đóng trang trước khi lưu xong; hãy giải phóng bộ nhớ điện thoại.')}</div></div>`}
+    ${restored && !already && html`<div class="banner info"><${Icon} name="undo" /><div>${editing ? tr('Your unsaved changes to this record were restored from this phone. Save to send them.', 'Đã khôi phục các thay đổi chưa lưu của chứng từ này trên máy. Bấm Lưu để gửi.') : tr('Your unsaved draft was restored.', 'Đã khôi phục bản nháp chưa lưu.')} <button class="link" onClick=${discardDraft}>${editing ? tr('Throw them away', 'Bỏ các thay đổi') : tr('Start fresh instead', 'Bắt đầu lại từ đầu')}</button></div></div>`}
     ${printedBefore && html`<div class="banner warn"><${Icon} name="alert" /><div>${tr('Labels for this record were already printed. If you change quantities or pcs per carton, reprint the labels for those lines.', 'Nhãn của chứng từ này đã được in. Nếu thay đổi số lượng hoặc SL/thùng, hãy in lại nhãn cho các dòng đó.')}</div></div>`}
     ${errors.length > 0 && html`<div class="banner bad"><${Icon} name="alert" /><div><b>${tr('Please fix:', 'Vui lòng sửa:')}</b><ul>${errors.map((e) => html`<li>${e}</li>`)}</ul></div></div>`}
 
+    ${/* Nothing on the form can change while a save waits for the server (ChatGPT round 6, N18): what is saved is what is shown. */ ''}
+    <div class="form-lock" inert=${busy || undefined}>
     <div class="card form-card">
       <div class="form-grid">
         ${type === 'putaway' && html`<${Field} label=${tr('Location (shelf)', 'Vị trí (kệ)')} required hint=${locked ? tr('Locked: cartons are scanned to this shelf. Save, or remove the scans to change it.', 'Đã khóa: thùng đã quét vào kệ này. Lưu, hoặc xóa thùng đã quét để đổi.') : tr('e.g. A0302 = rack A, position 03, level 02 · A.1.2 = rack A, level 1, position 2', 'vd. A0302 = kệ A, ô 03, tầng 02 · A.1.2 = kệ A, tầng 1, ô 2')}>
@@ -640,6 +662,7 @@ export function RecordForm({ type: typeProp, editId, copyFrom }) {
       ${rec.lines.map((l, i) => html`<${LineCard} key=${l.ln} line=${l} idx=${i} type=${type} onChange=${(nl) => setLine(i, nl)} onRemove=${() => removeLine(i)} onDuplicate=${() => dupLine(i)} />`)}
     </div>
     <${Btn} icon="plus" onClick=${addLine} cls="add-line">${tr('Add item', 'Thêm mã hàng')}</${Btn}>`}
+    </div>
 
     <div class="form-bar">
       <div class="form-totals">
@@ -652,7 +675,7 @@ export function RecordForm({ type: typeProp, editId, copyFrom }) {
           : html`<div><b>${labels}</b><small>${tr('new labels', 'nhãn mới')}</small></div>`}
       </div>
       <div class="form-buttons">
-        <${Btn} onClick=${() => { if (editing && JSON.stringify(rec) !== JSON.stringify(baseRef.current) && !confirm(tr('Throw away your changes to this record?', 'Bỏ các thay đổi của chứng từ này?'))) return; if (editing) dropEditDraft(rec.id); history.back(); }}>${tr('Cancel', 'Hủy')}</${Btn}>
+        <${Btn} disabled=${busy} onClick=${() => { if (editing && JSON.stringify({ ...rec, _op: undefined }) !== JSON.stringify({ ...baseRef.current, _op: undefined }) && !confirm(tr('Throw away your changes to this record?', 'Bỏ các thay đổi của chứng từ này?'))) return; if (editing) dropEditDraft(rec.id); history.back(); }}>${tr('Cancel', 'Hủy')}</${Btn}>
         ${busy && html`<span class="posting" role="status">${tr('Saving… waiting for the server to accept it', 'Đang lưu… chờ máy chủ chấp nhận')}</span>`}
         <${Btn} onClick=${() => save(false)} disabled=${busy}>${tr('Save', 'Lưu')}</${Btn}>
         ${type === 'putaway' && html`<${Btn} kind="primary" icon="shelf" disabled=${busy} onClick=${() => save(false, true)}>${isCount ? tr('Save & count next shelf', 'Lưu & kiểm kệ tiếp theo') : tr('Save & next shelf', 'Lưu & kệ tiếp theo')}</${Btn}>`}

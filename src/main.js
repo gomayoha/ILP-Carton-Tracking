@@ -12,7 +12,7 @@ import { RecordForm } from './views/record-form.js';
 import { ItemsPage } from './views/items.js';
 import { SettingsPage } from './views/settings.js';
 import { CartonPage } from './views/carton.js';
-import { LoginPage } from './views/login.js';
+import { LoginPage, NoAccessPage } from './views/login.js';
 import { StockPage } from './views/stock.js';
 
 function parseHash() {
@@ -91,6 +91,7 @@ function App() {
 
   if (!s.ready) return html`<div class="boot"><img src="assets/img/logo.png" alt="Idea L Pack" /><p>${tr('Loading…', 'Đang tải…')}</p></div>`;
   if (s.needLogin) return html`<${LoginPage} />`;
+  if (s.mode === 'cloud' && s.staff && !s.staff.active) return html`<${NoAccessPage} />`;
 
   const [p0, p1, p2] = route.parts;
   let view;

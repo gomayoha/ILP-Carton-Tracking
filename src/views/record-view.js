@@ -2,15 +2,15 @@
 
 import { html, useState, useRef } from '../../vendor/preact-htm.js';
 import { tr } from '../i18n.js';
-import { useStore, getRecord, findCarton, voidRecord, restoreRecord, deleteRecord, recordsUsingCartonsOf, statusBlockers, markPrinted, toast, docNoTaken, confirmReceipt, clearReceipt } from '../store.js';
+import { useStore, getRecord, findCarton, voidRecord, restoreRecord, recordsUsingCartonsOf, statusBlockers, markPrinted, toast, docNoTaken, confirmReceipt, clearReceipt } from '../store.js';
 import { Icon, Btn, Chip, PageHead, Confirm, Empty, Modal, Field, Input } from '../components.js';
 import { CountResult, editDraft } from './record-form.js';
-import { typeName, totals, recordCartons, scanGroups, notation, unitLabel, fmtWO, packingRows, movementBlocks, warehouse, hasReceipt, receiptState, expectedCartonIds, pickProgress, supplierStickerRows, supplierEmail, currentStock, qtyText } from '../model.js';
+import { typeName, totals, recordCartons, scanGroups, notation, unitLabel, fmtWO, packingRows, movementBlocks, warehouse, hasReceipt, receiptState, expectedCartonIds, pickProgress, supplierStickerRows, supplierEmail, currentStock, qtyText, movementExceptions } from '../model.js';
 import { fmtDate, fmtDateTime, fmtNum, fmtDec, num, toTSV, copyText, go } from '../util.js';
 import { printChangedLabels, printLabels, printSlip, printPackingList, printPickList, pickListData, labelHTML, printSupplierPack } from '../print.js';
 import { parseScan } from '../qr.js';
 import { Scanner, feedback } from './scanner.js';
-import { downloadQrIn, downloadPackingList, downloadStockRows, downloadLabelList, downloadPickList } from '../excel.js';
+import { downloadQrIn, downloadPackingList, downloadStockRows, downloadLabelList, downloadPickList, stockRows, exceptionText } from '../excel.js';
 
 function LabelPreview({ rec, carton, device }) {
   return html`<div class="label-preview" dangerouslySetInnerHTML=${{ __html: labelHTML(carton, rec, device.labelPreset, { qrMode: device.qrMode, showLogo: device.showLogo }) }}></div>`;
@@ -44,17 +44,23 @@ function ReceiptModal({ rec, onClose }) {
     mark(p.cartonId); feedback(true); add(`${p.cartonId} — ${tr('counted', 'đã đếm')}`, 'good');
   };
   const missing = expected.filter((id) => !ids.has(id)).length;
-  const confirm = () => {
+  const [busy, setBusy] = useState(false);
+  const confirm = async () => {
+    if (busy) return;
     if (!clean_(by)) { toast(tr('Enter who received the goods.', 'Nhập tên người nhận hàng.'), 'bad'); return; }
     // "Mark all received" without scanning is allowed, but it is recorded as such and needs a reason (review #50).
     if (bulk && !clean_(note)) { toast(tr('Write in the note why the cartons were not scanned.', 'Ghi chú lý do không quét thùng.'), 'bad'); return; }
     // Without a connection nothing is saved and the counted cartons stay on this phone.
-    try { confirmReceipt(rec.id, { by, ids: [...ids], note, markedAll: bulk }); } catch (e) { toast(e.message || String(e), 'bad', 8000); return; }
+    // Cloud: nothing is shown as confirmed and the scans stay on this phone until the SERVER has the receipt
+    // (ChatGPT round 6, N25); a refusal or no answer leaves everything as it was, ready to confirm again.
+    setBusy(true);
+    try { await confirmReceipt(rec.id, { by, ids: [...ids], note, markedAll: bulk }); } catch (e) { setBusy(false); toast(e.message || String(e), 'bad', 10000); return; }
+    setBusy(false);
     try { localStorage.removeItem(keep); } catch {}
     toast(missing ? tr(`Receipt confirmed — ${missing} carton(s) not counted.`, `Đã xác nhận — còn ${missing} thùng chưa đếm.`) : tr('Receipt confirmed.', 'Đã xác nhận nhận hàng.'), missing ? 'warn' : 'ok');
     onClose();
   };
-  return html`<${Modal} title=${tr('Confirm receipt', 'Xác nhận nhận hàng')} onClose=${onClose} wide footer=${html`<span class="muted">${ids.size} / ${expected.length} ${tr('cartons counted', 'thùng đã đếm')}</span><${Btn} onClick=${onClose}>${tr('Cancel', 'Hủy')}</${Btn}><${Btn} kind="primary" icon="check" onClick=${confirm}>${tr('Confirm receipt', 'Xác nhận')}</${Btn}>`}>
+  return html`<${Modal} title=${tr('Confirm receipt', 'Xác nhận nhận hàng')} onClose=${onClose} wide footer=${html`<span class="muted">${busy ? tr('Saving… waiting for the server to accept it', 'Đang lưu… chờ máy chủ chấp nhận') : html`${ids.size} / ${expected.length} ${tr('cartons counted', 'thùng đã đếm')}`}</span><${Btn} onClick=${onClose} disabled=${busy}>${tr('Cancel', 'Hủy')}</${Btn}><${Btn} kind="primary" icon="check" onClick=${confirm} disabled=${busy}>${busy ? tr('Saving…', 'Đang lưu…') : tr('Confirm receipt', 'Xác nhận')}</${Btn}>`}>
     <div class="form-grid">
       <${Field} label=${tr('Received by', 'Người nhận')} required><${Input} value=${by} onInput=${(v) => { setBy(v); store_(idsRef.current, { by: v }); }} /></${Field}>
       <${Field} label=${bulk ? tr('Reason for not scanning (required)', 'Lý do không quét (bắt buộc)') : tr('Note (e.g. shortage)', 'Ghi chú (vd: thiếu hàng)')} required=${bulk}><${Input} value=${note} onInput=${(v) => { setNote(v); store_(idsRef.current, { note: v }); }} /></${Field}>
@@ -137,10 +143,12 @@ export function RecordView({ id }) {
     markPrinted(rec.id, isShip ? 'packingList' : 'slip');
   };
   const copyStock = async () => {
-    const blocks = movementBlocks(rec, s.settings);
+    // Accepted quantities from the whole history (ChatGPT round 6, N23): what the stock screen counts.
+    const blocks = stockRows([rec], s.settings, { all: [...s.records.values()] });
     const text = blocks.map((b) => toTSV(b.rows)).join('\r\n');
     const ok = await copyText(text);
-    toast(ok ? tr('Rows copied — paste into the stock report sheet (click the first empty cell in column A).', 'Đã sao chép — dán vào sheet stock report (bấm ô trống đầu tiên ở cột A).') : tr('Could not copy', 'Không sao chép được'), ok ? 'ok' : 'bad', 5000);
+    const nc = blocks.exceptions.length;
+    toast(ok ? tr('Rows copied — paste into the stock report sheet (click the first empty cell in column A).', 'Đã sao chép — dán vào sheet stock report (bấm ô trống đầu tiên ở cột A).') + (nc ? ' ' + tr(`${nc} scan(s) were NOT counted (see "Not counted" below).`, `${nc} lần quét KHÔNG được tính (xem "Không được tính" bên dưới).`) : '') : tr('Could not copy', 'Không sao chép được'), ok ? (nc ? 'warn' : 'ok') : 'bad', nc ? 9000 : 5000);
   };
   const toggle = (cid) => setSelected((prev) => { const n = new Set(prev); n.has(cid) ? n.delete(cid) : n.add(cid); return n; });
 
@@ -174,7 +182,7 @@ export function RecordView({ id }) {
           : isOpen ? '' : html`<${Chip} kind="info" icon="inbox">${tr('Awaiting warehouse receipt', 'Chờ kho xác nhận')}</${Chip}>`)}
         ${dupe && html`<${Chip} kind="warn" icon="alert">${tr('Duplicate number', 'Trùng số')}</${Chip}>`}`} />
 
-    ${rc && rc.status === 'received' && html`<div class=${'banner ' + (rc.missing ? 'warn' : 'info')}><${Icon} name="check" /><div>${tr('Received by', 'Người nhận')} <b>${rc.by}</b> · ${fmtDateTime(rc.at)} — ${rc.counted} / ${rc.expected} ${tr('cartons counted', 'thùng đã đếm')}${rc.missing ? '. ' + tr('Missing cartons need a follow-up with production.', 'Thùng thiếu cần làm rõ với bộ phận sản xuất.') : ''}${rec.receipt?.markedAll ? html` · <b>${tr('marked without scanning', 'đánh dấu không quét')}</b>` : ''}${rec.receipt?.note ? ' · ' + rec.receipt.note : ''} <button class="link small" onClick=${() => { try { clearReceipt(rec.id); } catch (e) { toast(e.message || String(e), 'bad', 8000); } }}>${tr('Undo receipt', 'Hủy xác nhận')}</button></div></div>`}
+    ${rc && rc.status === 'received' && html`<div class=${'banner ' + (rc.missing ? 'warn' : 'info')}><${Icon} name="check" /><div>${tr('Received by', 'Người nhận')} <b>${rc.by}</b> · ${fmtDateTime(rc.at)} — ${rc.counted} / ${rc.expected} ${tr('cartons counted', 'thùng đã đếm')}${rc.missing ? '. ' + tr('Missing cartons need a follow-up with production.', 'Thùng thiếu cần làm rõ với bộ phận sản xuất.') : ''}${rec.receipt?.markedAll ? html` · <b>${tr('marked without scanning', 'đánh dấu không quét')}</b>` : ''}${rec.receipt?.note ? ' · ' + rec.receipt.note : ''} ${rec._pending ? html` · <b>${tr('not confirmed by the server yet', 'máy chủ chưa xác nhận')}</b>` : ''} <button class="link small" onClick=${async () => { if (s.mode === 'cloud') toast(tr('Saving… waiting for the server to accept it', 'Đang lưu… chờ máy chủ chấp nhận'), 'ok', 20000); try { await clearReceipt(rec.id); toast(tr('Receipt undone.', 'Đã hủy xác nhận.')); } catch (e) { toast(e.message || String(e), 'bad', 10000); } }}>${tr('Undo receipt', 'Hủy xác nhận')}</button></div></div>`}
     ${rec.count && rec.countResult && html`<${CountResult} res=${rec.countResult} />`}
     ${(() => { const d = editDraft(rec.id); return d && html`<div class="banner warn"><${Icon} name="edit" /><div><b>${tr('Unsaved changes on this phone', 'Thay đổi chưa lưu trên máy này')}</b> (${fmtDateTime(d.at)}) — ${tr('they are NOT in the shared database yet.', 'các thay đổi này CHƯA có trong cơ sở dữ liệu chung.')} <a class="link" href=${'#/r/' + rec.id + '/edit'}>${tr('Open them and save', 'Mở và lưu')}</a></div></div>`; })()}
     ${voided && html`<div class="banner bad"><${Icon} name="ban" /><div><b>${tr('Voided', 'Đã hủy')}</b> ${rec.voidedAt ? fmtDateTime(rec.voidedAt) : ''} — ${rec.voidReason}. ${tr('Its labels will show as voided when scanned.', 'Nhãn của chứng từ này sẽ báo đã hủy khi quét.')}</div></div>`}
@@ -192,20 +200,28 @@ export function RecordView({ id }) {
       ${isShip && html`<${Btn} icon="download" onClick=${() => downloadPackingList(rec)}>${tr('Packing list .xlsx', 'Packing list .xlsx')}</${Btn}>`}
       ${(isIn || rec.type === 'handoff') && html`<${Btn} icon="download" onClick=${() => downloadQrIn(rec, (warehouse(s.settings, rec.toWh) || {}).name)}>${tr('Received list (QR in) .xlsx', 'Danh sách nhận (QR in) .xlsx')}</${Btn}>`}
       ${!isPut && !isOpen && html`<${Btn} icon="copy" onClick=${copyStock} disabled=${voided}>${tr('Copy rows for stock report', 'Sao chép dòng cho stock report')}</${Btn}>
-      <${Btn} icon="download" onClick=${() => downloadStockRows([rec], s.settings, rec.docNo)} disabled=${voided}>${tr('Stock rows .xlsx', 'Dòng stock .xlsx')}</${Btn}>`}
+      <${Btn} icon="download" onClick=${() => downloadStockRows([rec], s.settings, rec.docNo, [...s.records.values()])} disabled=${voided}>${tr('Stock rows .xlsx', 'Dòng stock .xlsx')}</${Btn}>`}
       <span class="toolbar-gap"></span>
       ${!voided && html`<a class="btn secondary" href=${'#/r/' + rec.id + '/edit'}><${Icon} name="edit" /><span>${tr('Edit', 'Sửa')}</span></a>`}
       <a class="btn secondary" href=${'#/new/' + (rec.count ? 'count' : isOpen ? 'opening' : rec.issue ? 'issue' : rec.ret ? 'return' : rec.type) + '?copy=' + rec.id}><${Icon} name="copy" /><span>${tr('Copy as new', 'Sao chép thành mới')}</span></a>
       ${voided
         ? html`<${Btn} icon="undo" onClick=${() => { const dep = blockers(rec.id, 'active'); if (dep.length) { toast(tr(`Cannot restore: ${dep.map((r) => r.docNo).join(', ')} used these cartons since. Void that first, or keep this one void.`, `Không khôi phục được: ${dep.map((r) => r.docNo).join(', ')} đã dùng các thùng này sau đó. Hủy phiếu đó trước, hoặc giữ phiếu này ở trạng thái hủy.`), 'bad', 8000); return; } (async () => { if (s.mode === 'cloud') toast(tr('Saving… waiting for the server to accept it', 'Đang lưu… chờ máy chủ chấp nhận'), 'ok', 20000); try { await restoreRecord(rec.id); toast(tr('Record restored.', 'Đã khôi phục chứng từ.')); } catch (e) { toast(e.message || String(e), 'bad', 8000); } })(); }}>${tr('Restore', 'Khôi phục')}</${Btn}>`
         : html`<${Btn} kind="danger-ghost" icon="ban" onClick=${() => { const dep = blockers(rec.id, 'void'); if (dep.length) { toast(tr(`Cannot void: it is used by ${dep.map((r) => r.docNo).join(', ')}. Void ${dep.length === 1 ? 'that one' : 'those'} first.`, `Không hủy được: phiếu này được dùng bởi ${dep.map((r) => r.docNo).join(', ')}. Hãy hủy ${dep.length === 1 ? 'phiếu đó' : 'các phiếu đó'} trước.`), 'bad', 8000); return; } setConfirm('void'); }}>${tr('Void', 'Hủy phiếu')}</${Btn}>`}
-      ${/* Delete only a voided record nothing depends on (review #17); everything else is voided, never erased. */ ''}
-      ${voided && !recordsUsingCartonsOf(rec.id).length && html`<${Btn} kind="danger-ghost" icon="trash" onClick=${() => setConfirm('delete')}>${tr('Delete permanently', 'Xóa hẳn')}</${Btn}>`}
+      ${/* No permanent delete (ChatGPT round 6, N21): records are voided and keep their history. */ ''}
     </div>
 
     ${(rec.pick || []).length > 0 && (() => { const pp = pickProgress(rec); return html`<div class=${'banner ' + (pp.complete ? 'info' : 'warn')}><${Icon} name=${pp.complete ? 'check' : 'alert'} /><div>
       <b>${tr('Pick list', 'Danh sách lấy hàng')}${rec.pickFile ? ' · ' + rec.pickFile : ''}:</b> ${pp.cartons > 0 ? `${pp.gotCartons} / ${pp.cartons} ${tr('cartons', 'thùng')} · ` : `${pp.gotCartons} ${tr('cartons', 'thùng')} · `}${fmtNum(pp.gotQty)} / ${fmtNum(pp.qty)} ${tr('pcs', 'cái')} —
       ${pp.complete ? tr('complete.', 'đã đủ.') : [...pp.rows.filter((r) => r.status !== 'done').map((r) => `${r.code}: ${fmtNum(r.gotQty)} / ${fmtNum(r.qty)}`), ...pp.extra.map((r) => `${r.code}: ${tr('not on the list', 'không có trong DS')}`)].join(' · ')}</div></div>`; })()}
+    ${(() => {
+      // Scans the stock did not count as recorded (ChatGPT round 6, N23): the same list as the "Not counted"
+      // sheet of the stock rows Excel and the red banner. Nothing here goes into the stock report.
+      const nc = voided ? [] : movementExceptions([...s.records.values()]).filter((m) => m.rec.id === rec.id);
+      if (!nc.length) return '';
+      return html`<div class="banner bad"><${Icon} name="alert" /><div><b>${tr('Not counted in stock (and left out of the stock rows):', 'Không được tính vào tồn kho (và không có trong dòng stock):')}</b>
+        <ul>${nc.map((m) => html`<li><span class="mono">${m.cid}</span>: ${tr(`${fmtNum(m.tried)} recorded, ${fmtNum(m.accepted)} counted`, `ghi ${fmtNum(m.tried)}, tính ${fmtNum(m.accepted)}`)} — ${exceptionText(m)}</li>`)}</ul>
+        ${tr('Check the paper slip and the shelf, then void this record and enter it again correctly.', 'Kiểm tra phiếu giấy và kệ hàng, rồi hủy phiếu này và nhập lại cho đúng.')}</div></div>`;
+    })()}
     <div class="kpi-strip">
       <div><small>${tr('Total quantity', 'Tổng số lượng')}</small>${t.unit ? html`<b>${fmtNum(t.qty, t.qty % 1 ? 2 : 0)}</b><span>${unitLabel(t.unit)}</span>` : html`<b class="text">${qtyText(t.byUnit)}</b><span></span>`}</div>
       <div><small>${tr('Cartons', 'Số thùng')}</small><b>${t.cartons}</b><span>${groups.length ? `${t.scanned} ${tr('scanned', 'đã quét')}` : `${cartons.length} ${tr('labels', 'nhãn')}`}</span></div>
@@ -263,13 +279,10 @@ export function RecordView({ id }) {
     <div class="grid-2 block">
       ${rec.note && html`<div class="card soft"><h4>${tr('Note', 'Ghi chú')}</h4><p class="prose">${rec.note}</p></div>`}
       <div class="card soft"><h4>${tr('History', 'Lịch sử')}</h4>
-        <ul class="history">${(rec.history || []).slice().reverse().map((h) => html`<li><b>${({ created: tr('Created', 'Tạo'), edited: tr('Edited', 'Sửa'), voided: tr('Voided', 'Hủy'), restored: tr('Restored', 'Khôi phục'), printed: tr('Printed', 'In'), received: tr('Receipt confirmed', 'Xác nhận nhận hàng'), 'receipt-cleared': tr('Receipt undone', 'Hủy xác nhận nhận hàng') })[h.action] || h.action}</b> · ${fmtDateTime(h.at)}${h.device ? ' · ' + h.device : ''}${h.fields && h.fields.length ? html`<span class="muted small"> · ${tr('changed', 'đã sửa')}: ${h.fields.map(fieldName).join(', ')}</span>` : ''}</li>`)}</ul>
+        <ul class="history">${(rec.history || []).slice().reverse().map((h) => html`<li><b>${({ created: tr('Created', 'Tạo'), edited: tr('Edited', 'Sửa'), voided: tr('Voided', 'Hủy'), restored: tr('Restored', 'Khôi phục'), printed: tr('Printed', 'In'), received: tr('Receipt confirmed', 'Xác nhận nhận hàng'), 'receipt-cleared': tr('Receipt undone', 'Hủy xác nhận nhận hàng') })[h.action] || h.action}</b> · ${fmtDateTime(h.at)}${h.by ? ' · ' + h.by : ''}${h.device ? ' · ' + h.device : ''}${h.amounts && h.amounts.length ? html`<span class="muted small"> · ${h.amounts.join('; ')}</span>` : ''}${h.fields && h.fields.length ? html`<span class="muted small"> · ${tr('changed', 'đã sửa')}: ${h.fields.map(fieldName).join(', ')}</span>` : ''}</li>`)}</ul>
       </div>
     </div>
 
-    ${confirm === 'delete' && html`<${Confirm} title=${tr('Delete this record permanently?', 'Xóa hẳn chứng từ này?')} danger confirmLabel=${tr('Delete permanently', 'Xóa hẳn')}
-      message=${tr(`${rec.docNo} will be erased completely and cannot be restored. Use Void instead if you want to keep the history.`, `${rec.docNo} sẽ bị xóa hoàn toàn và không thể khôi phục. Nếu muốn giữ lịch sử, hãy dùng Hủy phiếu.`) + (recordsUsingCartonsOf(rec.id).length ? ' ' + tr(`Warning: ${recordsUsingCartonsOf(rec.id).map((r) => r.docNo).join(', ')} scanned cartons from this record and will lose their carton details.`, `Cảnh báo: ${recordsUsingCartonsOf(rec.id).map((r) => r.docNo).join(', ')} đã quét thùng của chứng từ này và sẽ mất thông tin thùng.`) : '')}
-      onConfirm=${async () => { if (s.mode === 'cloud') toast(tr('Saving… waiting for the server to accept it', 'Đang lưu… chờ máy chủ chấp nhận'), 'ok', 20000); try { await deleteRecord(rec.id); } catch (e) { toast(e.message || String(e), 'bad', 8000); return; } toast(tr('Record deleted.', 'Đã xóa chứng từ.')); go('/records'); }} onClose=${() => setConfirm(null)} />`}
     ${confirm === 'receipt' && html`<${ReceiptModal} rec=${rec} onClose=${() => setConfirm(null)} />`}
     ${confirm === 'supplier' && html`<${SupplierModal} rec=${rec} cartons=${cartons} device=${s.device} whName=${wh(rec.toWh)} onClose=${() => setConfirm(null)} />`}
     ${confirm === 'void' && html`<${Confirm} title=${tr('Void this record?', 'Hủy chứng từ này?')} danger withReason confirmLabel=${tr('Void record', 'Hủy chứng từ')}

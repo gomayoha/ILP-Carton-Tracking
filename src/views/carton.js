@@ -4,7 +4,8 @@ import { html } from '../../vendor/preact-htm.js';
 import { tr } from '../i18n.js';
 import { useStore, PRACTICE, findCarton, cartonMovements, cartonLocation, getRecord } from '../store.js';
 import { Icon, Btn, Chip, PageHead, Empty } from '../components.js';
-import { typeName, unitLabel, fmtWO, warehouse, currentStock } from '../model.js';
+import { typeName, unitLabel, fmtWO, warehouse, currentStock, movementExceptions, exceptionMap } from '../model.js';
+import { exceptionText } from '../excel.js';
 import { fmtDate, fmtNum, fmtDec, num } from '../util.js';
 import { printLabels } from '../print.js';
 
@@ -35,6 +36,9 @@ export function CartonResult({ cid, compact }) {
   // The sticker shows where the carton is now (a unit back from Production has no shelf until put away).
   const c = opened ? { ...c0, qty: now.qty, isPartial: true, perCarton: '', location: now.loc } : now ? { ...c0, location: now.loc } : c0;
   const moves = cartonMovements(cid);
+  // The history shows what the stock counted, with what was tried but not counted (ChatGPT round 6, N23).
+  const exc = exceptionMap(movementExceptions([...s.records.values()]));
+  const notCounted = (m) => { const x = exc.get(m.id + '|' + cid); return x ? html`<small class="bad-text"> · ${tr(`NOT counted: ${fmtNum(x.tried - x.accepted)} of ${fmtNum(x.tried)}`, `KHÔNG tính: ${fmtNum(x.tried - x.accepted)} / ${fmtNum(x.tried)}`)} (${exceptionText(x)})</small>` : ''; };
   const loc = cartonLocation(cid);
   const wh = (code) => { const w = warehouse(s.settings, code); return tr(w.name, w.vi); };
   const voided = rec.status === 'void';
@@ -80,7 +84,7 @@ export function CartonResult({ cid, compact }) {
         ${moves.map((m) => html`<li><span class=${'dot ' + (m.type === 'shipment' ? 'info' : 'good')}></span><div>
           <b>${m.type === 'shipment' ? (() => { const sc = (m.scans || []).find((x) => x.cid === cid); return sc && num(sc.full) && num(sc.qty) < num(sc.full) ? tr(`${fmtNum(sc.qty)} pcs taken`, `Lấy ra ${fmtNum(sc.qty)}`) : tr('Shipped', 'Đã xuất hàng'); })() : m.type === 'putaway' ? (m.count ? tr(`Counted on shelf ${m.loc}`, `Kiểm kê trên kệ ${m.loc}`) : tr(`Put on shelf ${m.loc}`, `Xếp lên kệ ${m.loc}`)) : m.issue ? (() => { const sc = (m.scans || []).find((x) => x.cid === cid); return sc && num(sc.full) && num(sc.qty) < num(sc.full) ? tr(`${fmtNum(sc.qty)} to Production${m.reqNo ? ' (' + m.reqNo + ')' : ''}`, `${fmtNum(sc.qty)} cho sản xuất${m.reqNo ? ' (' + m.reqNo + ')' : ''}`) : tr(`To Production${m.reqNo ? ' (' + m.reqNo + ')' : ''}`, `Cho sản xuất${m.reqNo ? ' (' + m.reqNo + ')' : ''}`); })()
             : m.ret ? (() => { const sc = (m.scans || []).find((x) => x.cid === cid); return tr(`Back from Production: ${fmtNum(sc ? sc.qty : 0)}`, `Trả về từ sản xuất: ${fmtNum(sc ? sc.qty : 0)}`); })()
-            : tr('Transferred', 'Đã chuyển kho')} — <a class="link" href=${'#/r/' + m.id}>${m.docNo}</a></b>
+            : tr('Transferred', 'Đã chuyển kho')} — <a class="link" href=${'#/r/' + m.id}>${m.docNo}</a></b>${notCounted(m)}
           <small>${fmtDate(m.date)} · ${m.type === 'shipment' ? m.customer : m.type === 'putaway' ? m.toWh : `${m.fromWh} → ${m.toWh}`}</small></div></li>`)}
       </ol>
     </div>`}

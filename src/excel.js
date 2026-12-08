@@ -2,7 +2,7 @@
 
 import { tr } from './i18n.js';
 import { loadScript, norm, clean, num, today, fmtDate, toCSV, downloadFile } from './util.js';
-import { packingRows, totals, movementBlocks, LAYOUTS, recordCartons, split, fmtWO, warehouse, scanGroups, packingListLines, rackOf, locLabel, STOCK_IN_HEADER, STOCK_DATA_HEADER, docPO, docSupplier, docNumber, qrInRows, looseLines } from './model.js';
+import { packingRows, totals, movementBlocks, movementExceptions, exceptionMap, LAYOUTS, recordCartons, split, fmtWO, warehouse, scanGroups, packingListLines, rackOf, locLabel, STOCK_IN_HEADER, STOCK_DATA_HEADER, docPO, docSupplier, docNumber, qrInRows, looseLines } from './model.js';
 import { itemToRow, rowToItem } from './store.js';
 
 async function XLSX() {
@@ -202,29 +202,54 @@ function sheetFrom(X, rows, widths, dateCols = []) {
 
 const safeName = (s) => String(s).replace(/[\\/?*[\]:]/g, ' ').slice(0, 31);
 
-// Rows ready to paste into the stock report, grouped by warehouse sheet.
-export function stockRows(records, settings) {
+// Rows ready to paste into the stock report, grouped by warehouse sheet. `all` = EVERY record (the complete
+// history): quantities are accepted once on it and only then filtered to `records`, so a selection or a date
+// range never resets a GR allowance (ChatGPT round 6, N23). What was not accepted is left out of the rows and
+// listed in `.exceptions` (and the "Not counted" sheet): tried, accepted, why.
+export function stockRows(records, settings, { all = null } = {}) {
+  const exc = movementExceptions(all || records);
+  const map = exceptionMap(exc);
+  const ids = new Set(records.map((r) => r.id));
   const byWh = new Map();
   const sorted = [...records].sort((a, b) => (a.date || '').localeCompare(b.date || '') || (a.createdAt || 0) - (b.createdAt || 0));
   for (const rec of sorted) {
     if (rec.status === 'void') continue;
-    for (const b of movementBlocks(rec, settings)) {
+    for (const b of movementBlocks(rec, settings, map)) {
       const key = b.wh.code;
       if (!byWh.has(key)) byWh.set(key, { wh: b.wh, layout: b.layout, header: b.header, rows: [] });
       byWh.get(key).rows.push(...b.rows);
     }
   }
-  return [...byWh.values()];
+  const out = [...byWh.values()];
+  Object.defineProperty(out, 'exceptions', { value: exc.filter((m) => ids.has(m.rec.id)), enumerable: false });
+  return out;
 }
 
-export async function downloadStockRows(records, settings, label) {
+export const EXCEPTION_WHY = {
+  returnOver: ['More came back than was still out under this GR', 'Trả về nhiều hơn số còn nợ theo GR này'],
+  noGr: ['Return without a GR number', 'Phiếu trả không có số GR'],
+  tooMuch: ['Took more than was in the carton', 'Lấy nhiều hơn số trong thùng'],
+  gone: ['Carton was already out of stock', 'Thùng đã xuất trước đó'],
+  used: ['Carton was already used up at Production', 'Thùng đã giao hết cho sản xuất'],
+  otherWh: ['Carton was in another warehouse', 'Thùng đang ở kho khác'],
+  unknown: ['Carton not known', 'Không biết thùng này'],
+};
+export const exceptionText = (m) => { const w = EXCEPTION_WHY[m.why] || [m.why, m.why]; return tr(w[0], w[1]); };
+
+// `all` = every record, see stockRows.
+export async function downloadStockRows(records, settings, label, all = null) {
   const X = await XLSX();
   const wb = X.utils.book_new();
-  const blocks = stockRows(records, settings);
+  const blocks = stockRows(records, settings, { all });
   for (const b of blocks) {
     const dateCol = b.layout === 'trading' ? 6 : 6;
     const widths = b.layout === 'trading' ? [20, 22, 18, 12, 9, 8, 12, 22, 20] : [18, 22, 14, 12, 8, 8, 12, 22, 14, 14];
     X.utils.book_append_sheet(wb, sheetFrom(X, [b.header, ...b.rows], widths, [dateCol]), safeName(`${b.wh.code} (${b.layout === 'trading' ? 'In-out detail' : 'PRINT'})`));
+  }
+  if (blocks.exceptions.length) {
+    const head = ['Doc no', 'Date', 'Carton', 'Item', 'Quantity tried', 'Quantity counted', 'Not counted', 'Why'];
+    const rows = blocks.exceptions.map((m) => { const s = (m.rec.scans || []).find((x) => x.cid === m.cid) || {}; return [m.rec.docNo || m.rec.id, m.rec.date || '', m.cid, s.code || '', m.tried, m.accepted, Math.round((m.tried - m.accepted) * 1000) / 1000, exceptionText(m)]; });
+    X.utils.book_append_sheet(wb, sheetFrom(X, [head, ...rows], [14, 12, 18, 18, 12, 12, 12, 40], [1]), 'Not counted');
   }
   if (!blocks.length) X.utils.book_append_sheet(wb, X.utils.aoa_to_sheet([['No movements in this selection']]), 'Empty');
   X.writeFile(wb, `ILP stock rows ${label || today()}.xlsx`);

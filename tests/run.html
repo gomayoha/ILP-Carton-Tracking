@@ -15,10 +15,10 @@
 <p>Open this page from the local server (e.g. http://127.0.0.1:8765/tests/run.html). Every line should be green.</p>
 <div id="out"></div>
 <script type="module">
-  import { split, notation, packingRows, totals, movementBlocks, recordCartons, fmtWO, validate, handNotation, perCartonNotation, receiptState, hasReceipt, scanGroups, packingListLines, cartonPallet, excelDate, pickFromLines, pickProgress, currentStock, stockByLocation, rackOf, locLabel, cartonLedger, stockDataRows, STOCK_DATA_HEADER, textToLines, linesToTable, docNum, parseDims, docPO, pickSuggest, pickPlan, docSupplier, docNumber, qrInRows, STOCK_IN_HEADER, looseLines, closestCode, supplierStickerRows, supplierEmail, shelfCount, expandLocs, locParts, openingSort, openingChecks, recKind, moveCarton, shelvesAlreadyStocked, qtyText, mergeUnits, scanDecision, returnRoom, UNITS, dependants, checkScans, historyProblems, stockConflicts, recheckRecord, scanIssues } from '../src/model.js';
+  import { lockedChanges, movementExceptions, split, notation, packingRows, totals, movementBlocks, recordCartons, fmtWO, validate, handNotation, perCartonNotation, receiptState, hasReceipt, scanGroups, packingListLines, cartonPallet, excelDate, pickFromLines, pickProgress, currentStock, stockByLocation, rackOf, locLabel, cartonLedger, stockDataRows, STOCK_DATA_HEADER, textToLines, linesToTable, docNum, parseDims, docPO, pickSuggest, pickPlan, docSupplier, docNumber, qrInRows, STOCK_IN_HEADER, looseLines, closestCode, supplierStickerRows, supplierEmail, shelfCount, expandLocs, locParts, openingSort, openingChecks, recKind, moveCarton, shelvesAlreadyStocked, qtyText, mergeUnits, scanDecision, returnRoom, UNITS, dependants, checkScans, historyProblems, stockConflicts, recheckRecord, scanIssues } from '../src/model.js';
   import { incrementDocNo, norm, num } from '../src/util.js';
   import { parseScan, cartonPayload, locationPayload } from '../src/qr.js';
-  import { DEFAULT_SETTINGS, state as store, saveRecord, saveChecks, statusBlockers, voidRecord, deleteRecord, conflicts, __testBackend, lockCheck, __lockDelay, __testReceive, postingTries, restoreRecord } from '../src/store.js';
+  import { DEFAULT_SETTINGS, state as store, saveRecord, saveChecks, statusBlockers, voidRecord, deleteRecord, conflicts, __testBackend, lockCheck, __lockDelay, __testReceive, postingTries, restoreRecord, confirmReceipt, clearReceipt, RECEIPT_WAIT, disputed } from '../src/store.js';
   import { sampleRecords } from '../src/sample.js';
 
   const out = document.getElementById('out');
@@ -549,8 +549,7 @@
     const e9 = tryErr(() => saveRecord({ ...base9, remark: 'late' }, 'edited', { base: base9, check: chk }));
     eq('N9: edit of a record deleted elsewhere → refused, nothing sent, not back in the list', [/deleted or voided/.test(e9 || ''), sent.length, store.records.has(sp.id)], [true, 0, false]);
     load(X, sp);
-    deleteRecord(sp.id); sent.length = 0;
-    eq('N9: edit after deleting it on this phone → refused, nothing sent', [!!tryErr(() => saveRecord({ ...base9, remark: 'late' }, 'edited', { base: base9 })), sent.length], [true, 0]);
+    eq('Round 6 N21: permanent delete is switched off (refused, record kept, nothing sent)', [/switched off/.test(tryErr(() => deleteRecord(sp.id)) || ''), store.records.has(sp.id), sent.length], [true, true, 0]);
     eq('N9: "create" with the ID of a saved record → refused', (load(X, sp), !!tryErr(() => saveRecord({ ...sp }, 'created'))), true);
     // N10: a count that only looked at the carton does not block voiding the partial issue
     const cnt = { id: 'R3CNT001', type: 'putaway', count: true, toWh: 'PACK', loc: 'A0101', docNo: 'CT1', date: '2026-01-03', createdAt: 3, status: 'active', scans: [{ cid: XC, code: 'X', unit: 'piece', from: 'ABCDEFGH' }] };
@@ -618,6 +617,35 @@
     eq('N16 control: pick 20 → 80 and scan 30 → 80 (within the new list) → allowed', hp(ed(80, 80)), 0);
     const ov = (q) => ({ ...sh, pick: [], scans: [{ ...sh.scans[0], qty: q }] });
     eq('N16 control: an old "more than in the carton" (110 of 100) reduced to 105 → allowed; raised to 130 → refused', [historyProblems([RC, ov(105)], sh.id, [RC, ov(110)]).length, historyProblems([RC, ov(130)], sh.id, [RC, ov(110)]).length], [0, 1]);
+
+    // ── ChatGPT round 6, N23: the stock rows Excel / copied rows use the SAME accepted quantities as the stock
+    // screen, calculated on the complete history; what was not accepted goes to a separate "Not counted" list ──
+    const XL = await import('../src/excel.js'); // (named XL so ChatGPT's retest kit, which adds its own stockRows here, still runs)
+    const QTY = 3; // PRINT layout: Quantity column (signed)
+    const rowsOf = (sel, all) => XL.stockRows(sel, DEFAULT_SETTINGS, { all }).flatMap((b) => b.rows.map((r) => r[QTY]));
+    const sum = (a) => a.reduce((x, y) => x + y, 0);
+    const shipAll = { ...ship, id: 'R6SHP100', docNo: 'R6SHP100' };
+    for (const [a, b, want, acc] of [[30, 30, 100, [30, 0]], [20, 20, 100, [20, 10]], [30, 0, 70, [0]]]) {
+      const recs = [RC, i1, ret('R5RET001', b ? 'GR 1' : '', a, 3), ...(b ? [ret('R5RET002', 'GR 1', b, 4)] : [])];
+      const r6 = rowsOf(recs, recs);
+      eq(`R6 N23: returns ${a}${b ? ' + ' + b : ' without a GR'} → stock rows add up to ${want}, the same as the stock screen (${views(recs).screen})`, [sum(r6), views(recs).screen], [want, want]);
+      eq(`R6 N23: returns ${a}${b ? ' + ' + b : ' without a GR'} → accepted ${acc.join(' and ')}`, recs.filter((r) => r.ret).map((r) => sum(rowsOf([r], recs))), acc);
+      if (b) eq(`R6 N23: returns ${a} + ${b}, then 100 shipped → stock rows balance to 0`, sum(rowsOf([...recs, shipAll], [...recs, shipAll])), 0);
+    }
+    {
+      const recs = [RC, i1, ret('R5RET001', 'GR 1', 30, 3), ret('R5RET002', 'GR 1', 30, 4)];
+      const exc = XL.stockRows([recs[3]], DEFAULT_SETTINGS, { all: recs }).exceptions.map((m) => [m.rec.id, m.cid, m.tried, m.accepted, m.why]);
+      eq('R6 N23: only the last return selected → no rows (it was not accepted), listed as not counted with tried / accepted / why', [rowsOf([recs[3]], recs), exc], [[], [['R5RET002', A, 30, 0, 'returnOver']]]);
+      const byDate = recs.filter((r) => r.date >= '2026-01-03');
+      eq('R6 N23: date filter (returns only) → 30 + 0: the selection never resets the GR allowance', rowsOf(byDate, recs), [30]);
+      const r20 = [RC, i1, ret('R5RET001', 'GR 1', 20, 3), ret('R5RET002', 'GR 1', 20, 4)];
+      eq('R6 N23: 20 + 20, only the last selected → 10 (what was still out)', rowsOf([r20[3]], r20), [10]);
+      eq('R6 N23: the attempted quantities are kept apart (exception list), with the reason', movementExceptions(recs).map((m) => [m.rec.id, m.tried, m.accepted, m.why]), [['R5RET002', 30, 0, 'returnOver']]);
+      const leg = [RC, i1, ret('R5RET001', '', 30, 3)];
+      eq('R6 N23: a return without a GR → reason "noGr", nothing exported', [movementExceptions(leg).map((m) => m.why), rowsOf([leg[2]], leg)], [['noGr'], []]);
+      const twice = [RC, { ...shipAll, scans: [{ ...shipAll.scans[0], qty: 70 }] }, { ...shipAll, id: 'R6SHP070', docNo: 'R6SHP070', createdAt: 6, scans: [{ ...shipAll.scans[0], qty: 70 }] }];
+      eq('R6 N23: two shipments of 70 from one 100 (offline / legacy) → the second exports 30, the rest listed', [rowsOf(twice, twice), movementExceptions(twice).map((m) => [m.rec.id, m.tried, m.accepted, m.why])], [[100, -70, -30], [['R6SHP070', 70, 30, 'tooMuch']]]);
+    }
   }
 
   {
@@ -625,26 +653,33 @@
     // A fake server that behaves like firebase.js post(): counter per warehouse, record + counters written
     // together, refused when the phone has not yet received the latest posting of a warehouse it touches.
     const mkServer = () => {
-      const sv = { heads: new Map(), docs: new Map(), loseAnswer: 0, calls: 0, saveItem: async () => {}, patchRecord: async () => {}, saveRecord: async () => {} };
-      sv.post = async ({ id, whs, known, key, create, replace, data, push }) => {
+      const sv = { heads: new Map(), docs: new Map(), ops: new Map(), loseAnswer: 0, calls: 0, fetches: 0, saveItem: async () => {}, patchRecord: async () => {}, saveRecord: async () => {} };
+      sv.post = async ({ id, whs, known, key, sig = '', create, data, push }) => {
         sv.calls += 1;
         if (sv.denyOnce) { sv.denyOnce = false; throw Object.assign(new Error('denied'), { code: 'permission-denied' }); } // rules saw the overtaken counter first
+        if (sv.ops.has(key)) { const o = sv.ops.get(key); return { ...o, already: true, rec: structuredClone(sv.docs.get(o.id)) }; }
         const cur = sv.docs.get(id) || null;
-        if (cur && cur.postKey === key) return { post: cur.post, already: true };
         const seqs = whs.map((w) => sv.heads.get(w) || 0);
         const behind = {}; whs.forEach((w, i) => { if (seqs[i] !== (known[w] || 0)) behind[w] = seqs[i]; });
         if (Object.keys(behind).length) throw Object.assign(new Error('behind'), { behind });
         if (create && cur) throw Object.assign(new Error('exists'), { exists: true });
         if (!create && (!cur || cur.deleted)) throw Object.assign(new Error('gone'), { gone: true });
-        const post = { ...((cur && cur.post) || {}) }; whs.forEach((w, i) => { post[w] = seqs[i] + 1; });
-        const next = create || replace ? { ...data, id, post, postKey: key } : { ...cur, ...data, id, post, postKey: key, rev: (cur.rev || 0) + 1, history: push ? [...(cur.history || []), push] : cur.history };
+        const post = { ...((cur && cur.post) || {}) }, sq = structuredClone((cur && cur.seqs) || {});
+        whs.forEach((w, i) => { post[w] = seqs[i] + 1; sq[w] = [...(sq[w] || []), seqs[i] + 1]; });
+        const next = create ? { ...data, id, post, seqs: sq, postKey: key } : { ...cur, ...data, id, post, seqs: sq, postKey: key, rev: (cur.rev || 0) + 1, history: push ? [...(cur.history || []), push] : cur.history };
         sv.docs.set(id, structuredClone(next)); whs.forEach((w, i) => sv.heads.set(w, seqs[i] + 1));
+        sv.ops.set(key, { id, post, sig, at: Date.now() });
         if (sv.loseAnswer > 0) { sv.loseAnswer -= 1; throw Object.assign(new Error('unavailable'), { code: 'unavailable' }); }
-        return { post };
+        return { post, seqs: sq };
       };
+      sv.opResult = async (key) => (sv.ops.has(key) ? { ...sv.ops.get(key), rec: structuredClone(sv.docs.get(sv.ops.get(key).id)) } : null);
+      // Gap fill by posting number (round 6, N20); sv.noFetch = the query fails (server unreachable for it).
+      sv.fetchPosted = async (w, nums) => { sv.fetches += 1; if (sv.noFetch) throw new Error('unavailable'); return [...sv.docs.values()].filter((d) => ((d.seqs || {})[w] || []).some((n) => nums.includes(n))).map((d) => ({ id: d.id, data: structuredClone(d) })); };
+      sv.readHeads = async (whs) => Object.fromEntries(whs.map((w) => [w, sv.heads.get(w) || 0]));
       // Another phone saving directly (it has seen everything on the server).
-      sv.other = (rec) => sv.post({ id: rec.id, whs: [rec.fromWh, rec.toWh].filter(Boolean), known: Object.fromEntries([rec.fromWh, rec.toWh].filter(Boolean).map((w) => [w, sv.heads.get(w) || 0])), key: 'other-' + rec.id, create: true, data: { ...rec, rev: 1 } });
-      sv.deliver = (id) => __testReceive([{ id, data: structuredClone(sv.docs.get(id)) }]);
+      sv.other = (rec, key = 'other-' + rec.id) => sv.post({ id: rec.id, whs: [rec.fromWh, rec.toWh].filter(Boolean), known: Object.fromEntries([rec.fromWh, rec.toWh].filter(Boolean).map((w) => [w, sv.heads.get(w) || 0])), key, create: true, data: { ...rec, rev: 1 } });
+      sv.otherEdit = (id, fields, key) => { const r = sv.docs.get(id); return sv.post({ id, whs: [r.fromWh, r.toWh].filter(Boolean), known: Object.fromEntries([r.fromWh, r.toWh].filter(Boolean).map((w) => [w, sv.heads.get(w) || 0])), key, data: fields, push: { at: Date.now(), action: 'edited', fields: Object.keys(fields) } }); };
+      sv.deliver = (id) => { if (sv.docs.has(id)) __testReceive([{ id, data: structuredClone(sv.docs.get(id)) }]); }; // a late delivery after the test moved on is ignored
       return sv;
     };
     const keep = store.records, keepSet = store.settings, keepSync = store.sync, keepMode = store.mode, keepTries = { ...postingTries };
@@ -677,15 +712,21 @@
     sv = await start();
     sv.loseAnswer = 1;
     const ok3 = await tryErrA(() => save(ship('PSHIPA03', A, 40)));
-    eq('Posting: lost answer → retried with the same key, stored once, counter moved once', [ok3, sv.heads.get('PACK'), sv.calls, store.records.has('PSHIPA03')], [null, 2, 3, true]);
+    eq('Posting: lost answer → the retry asks the server for its operation ID first: stored once, counter moved once, no second post', [ok3, sv.heads.get('PACK'), sv.calls, store.records.has('PSHIPA03')], [null, 2, 2, true]);
 
-    // 4. This phone never receives the other phone's record (listener stuck) → refused, nothing written
+    // 4. This phone never receives the other phone's record (listener stuck) → it fetches the missing posting by
+    // number (round 6), checks again and is accepted; if even that fails → "NOTHING was confirmed", nothing written
     sv = await start();
     await sv.other(ship('PSHIPB04', B, 10));
+    const ok4 = await tryErrA(() => save(ship('PSHIPA04', A, 10)));
+    eq('Posting: listener stuck → missing posting fetched by number, checked, accepted (counter 3)', [ok4, store.records.has('PSHIPB04'), sv.heads.get('PACK'), sv.fetches], [null, true, 3, 1]);
+    sv = await start();
+    await sv.other(ship('PSHIPB4B', B, 10));
+    sv.noFetch = true;
     const tries = postingTries.max; postingTries.max = 2;
-    const err4 = await tryErrA(() => save(ship('PSHIPA04', A, 10)));
+    const err4 = await tryErrA(() => save(ship('PSHIPA4B', A, 10)));
     postingTries.max = tries;
-    eq('Posting: never caught up → "NOTHING was confirmed", nothing written', [/NOTHING was confirmed/.test(err4 || ''), sv.docs.has('PSHIPA04'), sv.heads.get('PACK')], [true, false, 2]);
+    eq('Posting: cannot catch up at all → "NOTHING was confirmed", nothing written', [/NOTHING was confirmed/.test(err4 || ''), sv.docs.has('PSHIPA4B'), sv.heads.get('PACK')], [true, false, 2]);
 
     // 5. Void and restore are posted too
     sv = await start();
@@ -718,12 +759,12 @@
     store.sync = { ...store.sync, online: true, synced: true };
     eq('Posting: no connection → refused, nothing sent', [/No connection/.test(err8 || ''), sv.calls], [true, 1]);
 
-    // 9. Delete is posted and leaves the marker with the warehouse
+    // 9. Delete is switched off (round 6, N21): refused, nothing posted
     sv = await start();
     await save(ship('PSHIPA09', A, 10));
     await voidRecord('PSHIPA09', 'x');
-    await deleteRecord('PSHIPA09');
-    eq('Posting: delete → marker posted (deleted, PACK counter moved), gone from this phone', [!!sv.docs.get('PSHIPA09').deleted, sv.docs.get('PSHIPA09').fromWh, sv.heads.get('PACK'), store.records.has('PSHIPA09')], [true, 'PACK', 4, false]);
+    const err9 = await tryErrA(() => deleteRecord('PSHIPA09'));
+    eq('Posting: delete → refused, the void record stays, counter unchanged', [/switched off/.test(err9 || ''), sv.docs.get('PSHIPA09').status, !!sv.docs.get('PSHIPA09').deleted, sv.heads.get('PACK'), store.records.has('PSHIPA09')], [true, 'void', false, 3, true]);
 
     // 10. Same instant: the rules refuse the overtaken phone (permission-denied) → it catches up, checks again,
     // and the operator gets the real reason; a second refusal is a real one
@@ -737,6 +778,96 @@
     sv.post = async () => { throw Object.assign(new Error('denied'), { code: 'permission-denied' }); };
     const err10b = await tryErrA(() => save(ship('PSHIPA11', A, 10)));
     eq('Posting: refused again by the server → "The server refused this save", work kept', /server refused this save/.test(err10b || ''), true);
+
+    // ── ChatGPT round 6 (synthetic: receipt ABCD1234, PACK, 200 pcs of X = cartons A and B) ──
+    // N20: the phone holds postings 1 and 3 but not 2 (70 of A). Its own 70 of A must not pass.
+    sv = await start();
+    await sv.other(ship('R6OTH001', A, 70)); await sv.other(ship('R6OTH002', B, 10)); sv.deliver('R6OTH002');
+    const e20 = await tryErrA(() => save(ship('R6LOC001', A, 70)));
+    eq('R6 N20: missing posting 2 → fetched by number before checking → refused (only 30 in A), nothing written', [/only 30 in it/.test(e20 || ''), sv.docs.has('R6LOC001'), sv.heads.get('PACK'), store.records.has('R6OTH001')], [true, false, 3, true]);
+    sv = await start();
+    await sv.other(ship('R6OTH003', A, 70)); await sv.other(ship('R6OTH004', B, 10)); sv.deliver('R6OTH004');
+    const ok20 = await tryErrA(() => save(ship('R6LOC002', A, 30)));
+    eq('R6 N20 control: the same gap, taking the 30 that is left → accepted at posting 4', [ok20, sv.docs.get('R6LOC002').post], [null, { PACK: 4 }]);
+
+    // N21: delete is switched off, so a stale delete can never erase a restored receipt with a shipment
+    sv = await start();
+    const errDel = await tryErrA(() => deleteRecord(RC.id));
+    await sv.other(ship('R6DEP001', A, 70)); sv.deliver('R6DEP001');
+    eq('R6 N21: delete refused; receipt and shipment both stay on the server', [/switched off/.test(errDel || ''), !!sv.docs.get(RC.id).deleted, sv.docs.get(RC.id).status, sv.docs.has('R6DEP001')], [true, false, 'active', true]);
+
+    // N22: receipt edited to 2 × 150 after carton A was transferred to PRINT → refused (A keeps 100)
+    sv = await start();
+    const tr22 = { id: 'R6TRF001', docNo: 'R6TRF001', type: 'transfer', fromWh: 'PACK', toWh: 'PRINT', date: '2026-01-02', status: 'active', lines: [], scans: ship('X', A, 100).scans };
+    await save(tr22);
+    const b22 = structuredClone(store.records.get(RC.id));
+    const e22 = await tryErrA(() => saveRecord({ ...b22, lines: [{ ...b22.lines[0], qty: 300, ppc: 150 }] }, 'edited', { base: b22, check: saveChecks }));
+    eq('R6 N22: receipt edit that changes a carton already transferred → refused, server and counters unchanged', [/already used by R6TRF001/.test(e22 || ''), sv.docs.get(RC.id).lines[0].qty, sv.heads.get('PACK'), sv.heads.get('PRINT'), currentStock([...sv.docs.values()]).find((c) => c.cid === A).qty], [true, 200, 2, 1, 100]);
+    const ok22 = await tryErrA(() => saveRecord({ ...b22, lines: [{ ...b22.lines[0], qty: 300 }] }, 'edited', { base: b22, check: saveChecks }));
+    eq('R6 N22 control: adding a third carton (A and B unchanged) → allowed', [ok22, sv.docs.get(RC.id).lines[0].qty], [null, 300]);
+    eq('R6 N22: lockedChanges also covers a scan used later (issue cut after its return)', lockedChanges({ id: 'I1', docNo: 'I1', type: 'transfer', issue: true, reqNo: 'GR1', fromWh: 'PACK', toWh: 'PRO', date: '2026-01-02', scans: [{ cid: A, qty: 30 }] }, { id: 'I1', type: 'transfer', issue: true, reqNo: 'GR1', fromWh: 'PACK', toWh: 'PRO', date: '2026-01-02', scans: [{ cid: A, qty: 10 }] }, [{ id: 'RT1', docNo: 'RT1', type: 'transfer', ret: true, status: 'active', date: '2026-01-03', scans: [{ cid: A, qty: 30 }] }]).length, 1);
+
+    // N24: the supplier edit went through at 2 but its answer was lost; another phone then changed the remark (3)
+    sv = await start();
+    sv.loseAnswer = 1;
+    const p24 = sv.post;
+    sv.post = async (q) => { try { return await p24(q); } catch (e) { if (e.code === 'unavailable') { await sv.otherEdit(RC.id, { remark: 'other' }, 'R6OTHERED'); sv.deliver(RC.id); } throw e; } };
+    const b24 = structuredClone(store.records.get(RC.id));
+    const e24 = await tryErrA(() => saveRecord({ ...b24, supplier: 'Mine' }, 'edited', { base: b24, check: saveChecks }));
+    const h24 = sv.docs.get(RC.id).history.filter((h) => (h.fields || []).includes('supplier')).length;
+    eq('R6 N24: lost answer + another edit in between → not posted twice: counter 3, one supplier entry, both fields kept', [e24, sv.heads.get('PACK'), h24, sv.docs.get(RC.id).supplier, sv.docs.get(RC.id).remark], [null, 3, 1, 'Mine', 'other']);
+    sv.post = p24;
+    const again = await tryErrA(() => saveRecord({ ...b24, supplier: 'Mine', _op: Object.keys(Object.fromEntries(sv.ops)).find((k) => sv.ops.get(k).id === RC.id && k !== 'R6OTHERED' && sv.ops.get(k).post.PACK === 2) }, 'edited', { base: b24, check: saveChecks, resume: true }));
+    eq('R6 N24: the same operation again after a restart (draft reopened) → found on the server, nothing posted', [again, sv.heads.get('PACK')], [null, 3]);
+    sv = await start();
+    sv.loseAnswer = 1;
+    const p24b = sv.post;
+    sv.post = async (q) => { try { return await p24b(q); } catch (e) { if (e.code === 'unavailable') sv.deliver(q.id); throw e; } };
+    const e24b = await tryErrA(() => save(ship('R6SHP024', A, 40)));
+    eq('R6 N24: create whose answer was lost and whose record arrived first → confirmed as saved (not "already saved"), once', [e24b, sv.heads.get('PACK'), store.records.has('R6SHP024')], [null, 2, true]);
+    sv.post = p24b;
+    sv = await start();
+    const key24 = 'R6KEY0000001';
+    await saveRecord(ship('R6SHP025', A, 40), 'created', { check: saveChecks, key: key24 });
+    const e24c = await tryErrA(() => saveRecord({ ...ship('R6SHP026', A, 50) }, 'created', { check: saveChecks, key: key24, resume: true }));
+    eq('R6 N24: same operation ID, different content (typed more after an unconfirmed save) → refused, says the newer changes are NOT saved', [/NOT saved/.test(e24c || ''), sv.docs.has('R6SHP026'), sv.heads.get('PACK')], [true, false, 2]);
+
+    // N25: a receipt is shown as confirmed only when the server has it
+    sv = await start();
+    RECEIPT_WAIT.ms = 150;
+    let release;
+    sv.patchRecord = () => new Promise((ok) => { release = ok; });
+    const pr = confirmReceipt(RC.id, { by: 'Tester', ids: [A], note: 'test' });
+    eq('R6 N25: while the server has not answered → a promise, NOT shown as received on this phone', [typeof pr.then, !!store.records.get(RC.id).receipt], ['function', false]);
+    release(); await pr;
+    eq('R6 N25: server confirms → shown as received once, history has one line', [store.records.get(RC.id).receipt.ids, store.records.get(RC.id).history.filter((h) => h.action === 'received').length], [[A], 1]);
+    sv.patchRecord = () => new Promise(() => {});
+    const e25 = await tryErrA(() => clearReceipt(RC.id));
+    eq('R6 N25: undo with no answer → "not confirmed", the receipt stays as it was', [/not confirmed this yet/.test(e25 || ''), !!store.records.get(RC.id).receipt], [true, true]);
+    sv = await start();
+    sv.patchRecord = async () => { throw Object.assign(new Error('denied'), { code: 'permission-denied' }); };
+    const e25b = await tryErrA(() => confirmReceipt(RC.id, { by: 'Tester', ids: [A, B], note: '' }));
+    eq('R6 N25: server refuses → refusal shown, nothing marked received (the scans stay in the phone draft)', [/refused/.test(e25b || ''), !!store.records.get(RC.id).receipt], [true, false]);
+    RECEIPT_WAIT.ms = 20000;
+
+    // N16: raising a saved pick list is a supervisor's correction; the history keeps the amounts before → after
+    sv = await start();
+    await save({ ...ship('R6PCK001', A, 20), pick: [{ code: 'X', qty: 20 }] });
+    const b16 = structuredClone(store.records.get('R6PCK001'));
+    store.staff = { role: 'operator', whs: ['PACK'], active: true };
+    const e16 = await tryErrA(() => saveRecord({ ...b16, pick: [{ code: 'X', qty: 80 }], scans: [{ ...b16.scans[0], qty: 80 }] }, 'edited', { base: b16, check: saveChecks }));
+    eq('R6 N16: an operator raising a saved pick list 20 → 80 → refused (supervisor only)', [/Only a supervisor/.test(e16 || ''), sv.docs.get('R6PCK001').pick[0].qty], [true, 20]);
+    store.staff = { role: 'supervisor', whs: ['PACK'], active: true };
+    const ok16 = await tryErrA(() => saveRecord({ ...b16, pick: [{ code: 'X', qty: 80 }], scans: [{ ...b16.scans[0], qty: 80 }] }, 'edited', { base: b16, check: saveChecks }));
+    eq('R6 N16: a supervisor may; the history records pick and scan amounts before → after', [ok16, sv.docs.get('R6PCK001').history.slice(-1)[0].amounts], [null, ['pick X: 20 → 80', `scan ${A}: 20 → 80`]]);
+    store.staff = null;
+
+    // N17: a carton with an unresolved problem (return without a GR, made by v1.10.0) is kept out of dispatch
+    sv = await start();
+    const i17 = { id: 'R6ISS017', docNo: 'R6ISS017', type: 'transfer', issue: true, reqNo: 'GR 1', fromWh: 'PACK', toWh: 'PRO', date: '2026-01-02', status: 'active', lines: [], scans: [{ cid: A, code: 'X', unit: 'piece', qty: 30, full: 100 }] };
+    store.records.set(i17.id, i17);
+    store.records.set('R6RET017', { id: 'R6RET017', docNo: 'R6RET017', type: 'transfer', ret: true, reqNo: '', fromWh: 'PRO', toWh: 'PACK', date: '2026-01-03', status: 'active', lines: [], scans: [{ cid: A, code: 'X', unit: 'piece', qty: 30, full: 30 }] });
+    eq('R6 N17: carton A has an unresolved return → disputed (not taken on a shipment); B is not', [!!disputed(A, 'NEWSHIP'), !!disputed(B, 'NEWSHIP')], [true, false]);
 
     Object.assign(postingTries, keepTries);
     store.records = keep; store.settings = keepSet; store.sync = keepSync; store.mode = keepMode; __testBackend(null);
@@ -838,7 +969,7 @@
     const offErr = create(newSh);
     eq('No connection: a new record is refused, not stored, nothing sent', [/No connection/.test(offErr || ''), store.records.has('R4SHN001'), sent.length], [true, false, 0]);
     eq('No connection: an edit is refused', /No connection/.test(tryErr(() => saveRecord({ ...r1, remark: 'x' }, 'edited', { base: structuredClone(r1) })) || ''), true);
-    eq('No connection: void and delete are refused', [/No connection/.test(tryErr(() => voidRecord(r1.id, 'x')) || ''), /No connection/.test(tryErr(() => deleteRecord(r1.id)) || ''), store.records.get(r1.id).status, sent.length], [true, true, 'active', 0]);
+    eq('No connection: void is refused; delete is switched off anyway', [/No connection/.test(tryErr(() => voidRecord(r1.id, 'x')) || ''), /switched off/.test(tryErr(() => deleteRecord(r1.id)) || ''), store.records.get(r1.id).status, sent.length], [true, true, 'active', 0]);
     store.sync = { ...store.sync, online: true, synced: false };
     eq('Wi-Fi on but the server has not answered yet → still refused', /No connection/.test(create(newSh) || ''), true);
     store.sync = { ...store.sync, online: true, synced: true };

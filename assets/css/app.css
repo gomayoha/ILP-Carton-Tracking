@@ -661,3 +661,9 @@ tr.same-loc td { border-top-color: transparent; }
 .scan-pin b { font-size: 22px; letter-spacing: .02em; }
 .scan-pin .scan-pin-n { margin-left: auto; }
 .scan-pin .bad-text { color: #b3261e; font-size: 18px; }
+
+/* A form waiting for the server cannot be changed (round 6, N18). */
+.form-lock{display:contents}
+.form-lock[inert] .card{opacity:.7}
+.check-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:6px 16px;margin:8px 0}
+label.check{display:flex;gap:8px;align-items:center;font-size:.9rem}

@@ -40,17 +40,25 @@ Yohan, this is everything needed to turn the demo into the shared system. Plan o
 
 > The `apiKey` is **not a password**. Firebase web keys are meant to be public. Data is protected by the rules from Step 2.
 
-## Step 4 · Decide on login (2 min)
+## Step 4 · Sign-in: one account per person (10 min)
 
-Customer POs and references for brands like Prada and Lacoste will be stored here. With **open mode**, anyone who gets the link (or finds the public code) can read them.
-
-**Recommended:** turn on login. It's a one-time sign-in per device, and after that nobody notices it.
+Customer POs and references for luxury brands are stored here, and every stock change is recorded under the name of the person who made it. Since v1.12.0, sign-in is **always on** (`REQUIRE_LOGIN = true` in `src/config.js`) and every person has their **own** account. Don't share one account per warehouse: the history would no longer say who did what.
 
 1. Firebase → **Build → Authentication → Get started → Sign-in method → Email/Password → Enable → Save**.
-2. **Users → Add user**. Create one account per warehouse, for example `printwh@idea-l-pack.com` and `packwh@idea-l-pack.com`, each with its own password. The email doesn't need a real inbox.
+2. **Users → Add user**: one account per person (email + password). The email must be a real address of that person or a company one; the app shows it in the history.
 3. **Settings → Authorized domains → Add domain**, then add `gomayoha.github.io`.
-4. In `src/config.js`, set `REQUIRE_LOGIN = true`.
-5. In Firebase → Firestore → **Rules**, swap the comment marks in `allowed()` (as explained in the file), then click **Publish**.
+4. **The first admin (once, by hand).** Firebase → Firestore Database → **Start collection** `staff` → Document ID = your sign-in email in **lower case** → fields:
+   - `role` (string) = `admin`
+   - `whs` (array) = leave empty (an admin may work in every warehouse)
+   - `name` (string) = your name
+   - `active` (boolean) = `true`
+5. Everyone else: sign in to the app as that admin → **Settings → Staff accounts** → add the person's email, role and warehouses.
+   - **Operator**: scans and saves records in the ticked warehouses only. A transfer or a raw-material issue needs **both** warehouses ticked.
+   - **Supervisor**: the same, plus may raise a saved pick list and import the item list.
+   - **Admin**: everything, plus shared settings and the staff list.
+   - Untick **Active** when someone leaves: they can no longer read or save anything. Their history stays.
+
+Someone who signs in but is not on the staff list sees "No access yet" and cannot read any record.
 
 ## Step 5 · Publish the app on GitHub Pages (10 min)
 
@@ -78,17 +86,20 @@ This is the same way your Production Review site is published.
 Ask Claude Code for the change, then commit and push in GitHub Desktop. Every device updates itself the next time the app is opened.
 Claude Code should bump `VERSION` in `sw.js` on every release so phones fetch the new files.
 
-### Releasing v1.11.0 (server posting): rules and app go out together
+### Releasing v1.12.0 (server posting + personal accounts): rules and app go out together
 
-v1.11.0 makes the server accept stock changes one at a time per warehouse. It needs the new `firestore.rules`. Old app versions cannot save stock changes under the new rules, and the new app cannot save under the old rules. So do both within a few minutes, when nobody is saving:
+v1.12.0 makes the server accept stock changes one at a time per warehouse, refuses permanent deletion (void stays), and needs every person signed in with their own account. It needs the new `firestore.rules`. Old app versions cannot save under the new rules, and the new app cannot save under the old rules. So do it in this order, when nobody is saving:
 
-1. In GitHub Desktop, press **Push** (v1.11.0 goes to GitHub Pages; give it 1–2 minutes).
-2. Straight after, in Firebase → Firestore Database → **Rules**: delete everything, paste the whole new `firestore.rules`, click **Publish**. If login mode is on, swap the comment marks in `allowed()` again before publishing.
-3. On each phone, close and reopen the app (it shows "A new version is ready" once; reopen again if needed). Make one test save, e.g. a stock count of an empty test shelf, and check it shows "Synced".
+1. **Before**: make the accounts and the first admin (Step 4, points 1–5). Without a `staff` entry nobody can read or save after step 3.
+2. In GitHub Desktop, press **Push** (v1.12.0 goes to GitHub Pages; give it 1–2 minutes).
+3. Straight after, in Firebase → Firestore Database → **Rules**: delete everything, paste the whole new `firestore.rules`, click **Publish**. (There is nothing to swap any more: sign-in is built in.)
+4. On each phone, close and reopen the app (it shows "A new version is ready" once; reopen again if needed), sign in with that person's account, and make one test save, e.g. a stock count of an empty test shelf. Check it shows "Synced".
 
-If a phone still on the old version tries to save stock, the server refuses it and the red "server refused" banner shows. Reopen the app to update, then redo the work.
+If a phone still on the old version tries to save, the server refuses it and the red "server refused" banner shows. Reopen the app to update, then redo the work.
 
-**Extra cost:** 1 read and 1 write per warehouse a save touches, per save (not per carton). That is a few hundred a day at normal volume, far inside the free plan.
+**Extra cost:** per save (not per carton): 1 read and 1 write per warehouse it touches, plus 1 read and 1 write for the save's receipt (`ops`). A few hundred a day at normal volume, far inside the free plan.
+
+**What the rules cannot check (known limit).** Firestore rules cannot add up quantities across records. A person with a valid account who builds a request by hand (outside the app) could still post a correctly numbered record that takes more than a carton holds. The app itself never does this, every phone would show it in red ("Not counted in stock" / "Stock conflict"), and the history names the account. Closing this fully needs a small server program (Firebase Cloud Functions), which needs the paid Blaze plan (a payment card; cents per day at this volume). That is a decision for Yohan / the company.
 
 ## Free-plan limits (Firebase Spark)
 

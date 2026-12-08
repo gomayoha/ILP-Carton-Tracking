@@ -2,7 +2,7 @@
 
 import { html, useState } from '../../vendor/preact-htm.js';
 import { tr, getLang, setLang } from '../i18n.js';
-import { useStore, saveDevice, saveSettings, toast, signOut, resetDemo, DEFAULT_SETTINGS, PRACTICE, setPractice } from '../store.js';
+import { useStore, saveDevice, saveSettings, toast, signOut, resetDemo, DEFAULT_SETTINGS, PRACTICE, setPractice, listStaff, saveStaff } from '../store.js';
 import { Icon, Btn, PageHead, Field, Input, Select, Confirm, Chip, WhSelect } from '../components.js';
 import { LABEL_PRESETS, printLabels } from '../print.js';
 import { FIREBASE_CONFIG, REQUIRE_LOGIN, APP_VERSION } from '../config.js';
@@ -11,6 +11,44 @@ import { typeName } from '../model.js';
 
 const SAMPLE_REC = { id: 'TEST0000', type: 'handoff', docNo: '0000000', date: new Date().toISOString().slice(0, 10), fromWh: 'PRO', toWh: 'PRINT' };
 const SAMPLE_CARTON = { id: 'TEST0000-1-1', n: 1, of: 1, code: 'ILPDIM13033191', ref: '9090070468', desc: 'Printed hanger collar', qty: 900, unit: 'piece', wo: '10131', isPartial: false };
+
+// Staff accounts (admins only, ChatGPT round 6 item 1): who may do what in which warehouse. The account itself
+// (email + password) is created in Firebase console → Authentication; here it gets its role and warehouses.
+// operator = scan and save in its warehouses · supervisor = also raise a saved pick list, import items ·
+// admin = everything, all warehouses, shared settings and this list.
+function StaffAccounts({ warehouses }) {
+  const [list, setList] = useState(null);
+  const [form, setForm] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const load = () => listStaff().then(setList, (e) => { setList([]); toast(tr(`Could not load staff accounts (${e.code || e.message || e}).`, `Không tải được danh sách tài khoản (${e.code || e.message || e}).`), 'bad', 8000); });
+  if (list === null) { load(); return html`<p class="muted">${tr('Loading…', 'Đang tải…')}</p>`; }
+  const roles = [{ value: 'operator', label: tr('Operator', 'Nhân viên kho') }, { value: 'supervisor', label: tr('Supervisor', 'Giám sát') }, { value: 'admin', label: tr('Admin (all warehouses)', 'Quản trị (mọi kho)') }];
+  const save = async () => {
+    const email = String(form.email || '').trim().toLowerCase();
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return toast(tr('Enter the email of the account.', 'Nhập email của tài khoản.'), 'bad');
+    if (form.role !== 'admin' && !form.whs.length) return toast(tr('Tick at least one warehouse.', 'Chọn ít nhất một kho.'), 'bad');
+    setBusy(true);
+    try { await saveStaff(email, form); toast(tr('Saved. The person signs in again to use it.', 'Đã lưu. Người đó đăng nhập lại để dùng.')); setForm(null); setList(null); }
+    catch (e) { toast(tr(`Not saved (${e.code || e.message || e}).`, `Chưa lưu (${e.code || e.message || e}).`), 'bad', 8000); }
+    setBusy(false);
+  };
+  return html`
+    <div class="table-wrap"><table class="data">
+      <thead><tr><th>Email</th><th>${tr('Name', 'Tên')}</th><th>${tr('Role', 'Vai trò')}</th><th>${tr('Warehouses', 'Kho')}</th><th>${tr('Active', 'Hoạt động')}</th><th></th></tr></thead>
+      <tbody>${list.map((p) => html`<tr><td class="mono">${p.email}</td><td>${p.name || ''}</td><td>${(roles.find((r) => r.value === p.role) || {}).label || p.role}</td><td>${p.role === 'admin' ? tr('all', 'tất cả') : (p.whs || []).join(', ')}</td><td>${p.active ? '✓' : '—'}</td>
+        <td><button class="link small" onClick=${() => setForm({ email: p.email, name: p.name || '', role: p.role || 'operator', whs: p.whs || [], active: !!p.active, existing: true })}>${tr('Change', 'Sửa')}</button></td></tr>`)}</tbody>
+    </table></div>
+    ${form ? html`<div class="form-grid">
+        <${Field} label="Email" hint=${tr('Exactly as created in Firebase → Authentication', 'Đúng như đã tạo trong Firebase → Authentication')}><${Input} value=${form.email} onInput=${(v) => setForm({ ...form, email: v })} disabled=${form.existing} /></${Field}>
+        <${Field} label=${tr('Name', 'Tên')}><${Input} value=${form.name} onInput=${(v) => setForm({ ...form, name: v })} /></${Field}>
+        <${Field} label=${tr('Role', 'Vai trò')}><${Select} value=${form.role} onChange=${(v) => setForm({ ...form, role: v })} options=${roles} /></${Field}>
+        <${Field} label=${tr('Active', 'Hoạt động')}><label class="check"><input type="checkbox" checked=${form.active} onChange=${(e) => setForm({ ...form, active: e.target.checked })} /> ${tr('May use the app', 'Được dùng ứng dụng')}</label></${Field}>
+      </div>
+      ${form.role !== 'admin' && html`<div class="check-grid">${warehouses.map((w) => html`<label class="check"><input type="checkbox" checked=${form.whs.includes(w.code)} onChange=${(e) => setForm({ ...form, whs: e.target.checked ? [...form.whs, w.code] : form.whs.filter((x) => x !== w.code) })} /> ${w.code} · ${tr(w.name, w.vi || w.name)}</label>`)}</div>`}
+      <p class="muted small">${tr('A transfer or a raw-material issue needs BOTH warehouses ticked (e.g. PRINT and PRO).', 'Chuyển kho hoặc xuất nguyên liệu cần chọn CẢ HAI kho (vd. PRINT và PRO).')}</p>
+      <div class="row-actions"><${Btn} onClick=${() => setForm(null)} disabled=${busy}>${tr('Cancel', 'Hủy')}</${Btn}><${Btn} kind="primary" onClick=${save} disabled=${busy}>${busy ? tr('Saving…', 'Đang lưu…') : tr('Save account', 'Lưu tài khoản')}</${Btn}></div>`
+    : html`<div class="row-actions"><${Btn} icon="plus" onClick=${() => setForm({ email: '', name: '', role: 'operator', whs: [], active: true })}>${tr('Add a person', 'Thêm người')}</${Btn}></div>`}`;
+}
 
 function Warehouses({ settings }) {
   const [list, setList] = useState(structuredClone(settings.warehouses || []));
@@ -117,6 +155,11 @@ export function SettingsPage() {
       <${SharedDefaults} key=${JSON.stringify([s.settings.seeds, s.settings.defaults])} settings=${s.settings} />
     </section>
 
+    ${s.mode === 'cloud' && s.staff && s.staff.role === 'admin' && html`<section class="card block-card">
+      <div class="block-title"><h3>${tr('Staff accounts', 'Tài khoản nhân viên')}</h3><${Chip} kind="warn">${tr('Admins only', 'Chỉ quản trị')}</${Chip}></div>
+      <${StaffAccounts} warehouses=${s.settings.warehouses} />
+    </section>`}
+
     <section class="card block-card">
       <div class="block-title"><h3>${tr('Connection', 'Kết nối')}</h3></div>
       <dl class="kv">
@@ -125,6 +168,7 @@ export function SettingsPage() {
         <div><dt>${tr('Network', 'Mạng')}</dt><dd>${s.sync.online ? tr('Online', 'Có mạng') : tr('Offline — changes are kept and sent later', 'Mất mạng — thay đổi được giữ lại và gửi sau')}</dd></div>
         ${s.mode === 'cloud' && html`<div><dt>${tr('Waiting to sync', 'Chờ đồng bộ')}</dt><dd>${s.sync.pending || 0}</dd></div>`}
         <div><dt>${tr('Login', 'Đăng nhập')}</dt><dd>${REQUIRE_LOGIN ? (s.user ? s.user.email : '—') : tr('Off — anyone with the link can use it', 'Tắt — ai có link đều dùng được')}</dd></div>
+        ${s.staff && html`<div><dt>${tr('Access', 'Quyền')}</dt><dd>${s.staff.role}${s.staff.role === 'admin' ? '' : ' · ' + (s.staff.whs || []).join(', ')}</dd></div>`}
         <div><dt>${tr('Records on this device', 'Chứng từ trên thiết bị')}</dt><dd>${s.records.size}</dd></div>
         <div><dt>${tr('Version', 'Phiên bản')}</dt><dd>${APP_VERSION}</dd></div>
       </dl>

@@ -1,0 +1,103 @@
+// Firestore rules test (ChatGPT round 6, N19). Runs against a FRESH local Firestore emulator only:
+//   java -jar <cloud-firestore-emulator.jar> --host 127.0.0.1 --port 18186 --project_id demo-ilp-review6 --rules firestore.rules
+//   node tests/rules-test.mjs
+// Sends synthetic writes to 127.0.0.1:18186 (never the live database). Signed-in people are simulated with the
+// emulator's unsigned test tokens; "owner" (emulator admin) only seeds the staff list, as an admin would in the console.
+const PROJECT = 'demo-ilp-review6';
+const DB = `projects/${PROJECT}/databases/(default)/documents`;
+const URL_ = `http://127.0.0.1:18186/v1/${DB}`;
+if (!/^http:\/\/127\.0\.0\.1:/.test(URL_)) throw new Error('local emulator only');
+
+const val = (x) => x === null ? { nullValue: null } : typeof x === 'boolean' ? { booleanValue: x } : typeof x === 'string' ? { stringValue: x }
+  : typeof x === 'number' ? (Number.isInteger(x) ? { integerValue: String(x) } : { doubleValue: x })
+  : Array.isArray(x) ? { arrayValue: { values: x.map(val) } } : { mapValue: { fields: fields(x) } };
+const fields = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, val(v)]));
+const set = (path, obj) => ({ update: { name: `${DB}/${path}`, fields: fields(obj) } });
+const del = (path) => ({ delete: `${DB}/${path}` });
+const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+const token = (email) => {
+  if (!email) return null;
+  if (email === 'owner') return 'owner';
+  const now = Math.floor(Date.now() / 1000), uid = email.replace(/\W/g, '');
+  return `${b64({ alg: 'none', typ: 'JWT' })}.${b64({ iss: `https://securetoken.google.com/${PROJECT}`, aud: PROJECT, auth_time: now, user_id: uid, sub: uid, iat: now, exp: now + 3600, email, email_verified: true, firebase: { identities: { email: [email] }, sign_in_provider: 'password' } })}.`;
+};
+async function commit(who, ...writes) {
+  const t = token(who);
+  const r = await fetch(`${URL_}:commit`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(t ? { Authorization: `Bearer ${t}` } : {}) }, body: JSON.stringify({ writes }) });
+  return r.status;
+}
+async function read(path) {
+  const r = await fetch(`${URL_}/${path}`, { headers: { Authorization: 'Bearer owner' } });
+  return r.ok ? r.json() : null;
+}
+let failed = 0, passed = 0;
+async function expect(name, got, want) {
+  const ok = got === want;
+  ok ? passed++ : failed++;
+  console.log(`${ok ? '✓' : '✗'} ${name}: ${got}${ok ? '' : ` (expected ${want})`}`);
+}
+
+const OP = 'op@test.example', OTHER = 'print@test.example', SUP = 'sup@test.example', ADMIN = 'admin@test.example';
+const rec = (id, extra) => ({ id, status: 'active', lines: [], scans: [], history: [], rev: 1, ...extra });
+const posted = (id, whMap, key, by = OP, extra = {}) => ({ post: whMap, seqs: Object.fromEntries(Object.entries(whMap).map(([w, n]) => [w, [n]])), postKey: key, postBy: by, ...extra });
+const head = (wh, seq, last) => set(`heads/${wh}`, { seq, last, at: 1 });
+const op = (key, id, post, by = OP) => set(`ops/${key}`, { id, post, sig: '1', by, at: 1 });
+const ship70 = (id, n, key, by = OP) => set(`records/${id}`, rec(id, { type: 'shipment', fromWh: 'PACK', toWh: '', scans: [{ cid: 'ABCD1234-1-1', code: 'X', qty: 70 }], ...posted(id, { PACK: n }, key, by) }));
+
+// Staff list (an admin's job; the first admin is entered by hand in the console)
+await expect('seed staff (emulator admin)', await commit('owner',
+  set(`staff/${OP}`, { role: 'operator', whs: ['PACK'], name: 'Operator', active: true }),
+  set(`staff/${OTHER}`, { role: 'operator', whs: ['PRINT'], name: 'Print', active: true }),
+  set(`staff/${SUP}`, { role: 'supervisor', whs: ['PACK'], name: 'Sup', active: true }),
+  set(`staff/${ADMIN}`, { role: 'admin', whs: [], name: 'Admin', active: true })), 200);
+
+const receipt = set('records/ABCD1234', rec('ABCD1234', { type: 'inbound', fromWh: '', toWh: 'PACK', lines: [{ ln: 1, code: 'X', qty: 100, ppc: 100 }], ...posted('ABCD1234', { PACK: 1 }, 'key-receipt-01') }));
+await expect('N19 anonymous: correct receipt + counter + op → refused', await commit(null, receipt, head('PACK', 1, 'ABCD1234'), op('key-receipt-01', 'ABCD1234', { PACK: 1 })), 403);
+await expect('signed-in operator, PACK: receipt + counter + op → accepted', await commit(OP, receipt, head('PACK', 1, 'ABCD1234'), op('key-receipt-01', 'ABCD1234', { PACK: 1 })), 200);
+await expect('N19 kit "wrong seq" (claims PACK 99, no counter)', await commit(OP, ship70('BAD00001', 99, 'key-bad-0001')), 403);
+await expect('N19 kit "ship A no counter" (reuses PACK 1, no counter write)', await commit(OP, ship70('SHIP0001', 1, 'key-ship-0001')), 403);
+await expect('N19 kit "ship B no counter", anonymous', await commit(null, ship70('SHIP0002', 1, 'key-ship-0002')), 403);
+await expect('N19 kit "two records one step" (both claim PACK 2, one counter move)', await commit(OP, ship70('SHIP0003', 2, 'key-ship-0003'), ship70('SHIP0004', 2, 'key-ship-0004'), head('PACK', 2, 'SHIP0003'), op('key-ship-0003', 'SHIP0003', { PACK: 2 }), op('key-ship-0004', 'SHIP0004', { PACK: 2 })), 403);
+await expect('N19 kit "no warehouses" (shipment with a scan, no fromWh)', await commit(OP, set('records/SHIP0005', rec('SHIP0005', { type: 'shipment', scans: [{ cid: 'ABCD1234-1-1', qty: 70 }], postKey: 'key-ship-0005', postBy: OP }))), 403);
+await expect('counter jump PACK 1 → 3', await commit(OP, ship70('SHIP0006', 3, 'key-ship-0006'), head('PACK', 3, 'SHIP0006'), op('key-ship-0006', 'SHIP0006', { PACK: 3 })), 403);
+await expect('counter moved alone (no record)', await commit(OP, head('PACK', 2, 'ABCD1234')), 403);
+await expect('record written under someone else\'s name (postBy)', await commit(OP, ship70('SHIP0007', 2, 'key-ship-0007', SUP), head('PACK', 2, 'SHIP0007'), op('key-ship-0007', 'SHIP0007', { PACK: 2 }, SUP)), 403);
+await expect('operator of PRINT ships from PACK (no permission there)', await commit(OTHER, ship70('SHIP0008', 2, 'key-ship-0008', OTHER), head('PACK', 2, 'SHIP0008'), op('key-ship-0008', 'SHIP0008', { PACK: 2 }, OTHER)), 403);
+await expect('operation result without its record', await commit(OP, op('key-lonely-01', 'ABCD1234', { PACK: 1 })), 403);
+
+// The ordinary race through the app: first 70 posted at 2, the second phone (still at 1) is refused
+await expect('first 70 of 100, posted at PACK 2 → accepted', await commit(OP, ship70('SHIP0010', 2, 'key-ship-0010'), head('PACK', 2, 'SHIP0010'), op('key-ship-0010', 'SHIP0010', { PACK: 2 })), 200);
+await expect('second 70 still claiming PACK 2 (stale phone) → refused', await commit(SUP, ship70('SHIP0011', 2, 'key-ship-0011', SUP), head('PACK', 2, 'SHIP0011'), op('key-ship-0011', 'SHIP0011', { PACK: 2 }, SUP)), 403);
+await expect('the same operation ID used again → refused', await commit(OP, ship70('SHIP0012', 3, 'key-ship-0010'), head('PACK', 3, 'SHIP0012'), op('key-ship-0010', 'SHIP0012', { PACK: 3 })), 403);
+const h = await read('heads/PACK');
+await expect('PACK counter after the race', h && h.fields.seq.integerValue, '2');
+
+// Deletes and small updates
+await expect('N21 delete a record', await commit(OP, del('records/SHIP0010')), 403);
+await expect('N21 overwrite as a "deleted" marker (posted)', await commit(OP, set('records/SHIP0010', rec('SHIP0010', { type: 'shipment', fromWh: 'PACK', toWh: '', deleted: true, ...posted('SHIP0010', { PACK: 3 }, 'key-del-0001'), seqs: { PACK: [2, 3] } })), head('PACK', 3, 'SHIP0010'), op('key-del-0001', 'SHIP0010', { PACK: 3 })), 403);
+const base = rec('ABCD1234', { type: 'inbound', fromWh: '', toWh: 'PACK', lines: [{ ln: 1, code: 'X', qty: 100, ppc: 100 }], ...posted('ABCD1234', { PACK: 1 }, 'key-receipt-01') });
+await expect('receipt confirmed (receipt + receivedBy + one history line, rev +1)', await commit(OP, set('records/ABCD1234', { ...base, rev: 2, receipt: { by: 'A', ids: ['ABCD1234-1-1'] }, receivedBy: 'A', history: [{ action: 'received' }] })), 200);
+await expect('receipt update that also changes the lines (stock) → refused', await commit(OP, set('records/ABCD1234', { ...base, rev: 3, receipt: { by: 'A', ids: [] }, receivedBy: 'A', history: [{ action: 'received' }, { action: 'x' }], lines: [{ ln: 1, code: 'X', qty: 300, ppc: 150 }] })), 403);
+await expect('receipt by an operator of another warehouse → refused', await commit(OTHER, set('records/ABCD1234', { ...base, rev: 3, receipt: null, receivedBy: 'A', history: [{ action: 'received' }, { action: 'receipt-cleared' }] })), 403);
+await expect('print count (+1, rev +1)', await commit(OP, set('records/ABCD1234', { ...base, rev: 3, receipt: { by: 'A', ids: ['ABCD1234-1-1'] }, receivedBy: 'A', history: [{ action: 'received' }], printed: { labels: 1 }, lastPrintedAt: 5 })), 200);
+
+// N22: a stock edit must move the counter of EVERY warehouse it touches (old and new)
+const rcPosted = { ...base, rev: 4, receipt: { by: 'A', ids: ['ABCD1234-1-1'] }, receivedBy: 'A', history: [{ action: 'received' }], printed: { labels: 1 }, lastPrintedAt: 5 };
+await expect('receipt moved PACK → PRINT, only PACK counter moved', await commit(SUP, set('records/ABCD1234', { ...rcPosted, toWh: 'PRINT', post: { PACK: 3 }, seqs: { PACK: [1, 3] }, postKey: 'key-edit-0001', postBy: SUP }), head('PACK', 3, 'ABCD1234'), op('key-edit-0001', 'ABCD1234', { PACK: 3 }, SUP)), 403);
+
+// Master data and settings
+await expect('operator changes shared settings', await commit(OP, set('meta/settings', { origin: 'X' })), 403);
+await expect('admin changes shared settings', await commit(ADMIN, set('meta/settings', { origin: 'VIETNAM' })), 200);
+await expect('operator imports the item list', await commit(OP, set('itemChunks/v1_0', { version: 'v1', i: 0, data: '[]' })), 403);
+await expect('supervisor imports the item list', await commit(SUP, set('itemChunks/v1_0', { version: 'v1', i: 0, data: '[]' })), 200);
+await expect('operator gives itself admin rights', await commit(OP, set(`staff/${OP}`, { role: 'admin', whs: [], name: 'Me', active: true })), 403);
+await expect('admin adds a person', await commit(ADMIN, set('staff/new@test.example', { role: 'operator', whs: ['FR'], name: 'New', active: true })), 200);
+await expect('signed in but not on the staff list → cannot read records', (await fetch(`${URL_}/records/ABCD1234`, { headers: { Authorization: `Bearer ${token('stranger@test.example')}` } })).status, 403);
+
+// Known limit (documented): rules cannot add up quantities. A hand-made request from a VALID account that
+// moves the counter correctly is accepted even if the carton is already empty. The app never sends it (it
+// checks the complete history first); stopping it on the server needs Cloud Functions (paid plan).
+await expect('KNOWN LIMIT: correctly sequenced hand-made 70 from an emptied carton (valid account)', await commit(OP, ship70('SHIP0020', 3, 'key-ship-0020'), head('PACK', 3, 'SHIP0020'), op('key-ship-0020', 'SHIP0020', { PACK: 3 })), 200);
+
+console.log(failed ? `${failed} failed, ${passed} passed` : `All ${passed} rules checks passed`);
+process.exitCode = failed ? 1 : 0;
