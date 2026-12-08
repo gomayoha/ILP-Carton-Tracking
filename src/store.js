@@ -3,7 +3,7 @@
 import { useLayoutEffect, useState } from '../vendor/preact-htm.js';
 import { FIREBASE_CONFIG } from './config.js';
 import { newId, norm, num, clean, incrementDocNo, today } from './util.js';
-import { recordCartons, findCartonInRecord, split, currentStock, dependants, historyProblems, recheckRecord, stockConflicts } from './model.js';
+import { recordCartons, findCartonInRecord, split, currentStock, dependants, historyProblems, stockConflicts, validate } from './model.js';
 import { tr } from './i18n.js';
 
 // Practice mode: open the app with ?practice=1 and this device runs on its own copy, saved only in
@@ -290,20 +290,43 @@ const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 
 // New record: saved whole. Edit: `base` = the record as it was when the form was opened. Only the fields the
 // user changed since then are applied, on top of the LATEST copy (another phone may have changed other
-// fields meanwhile, review N3). If another phone changed one of the same fields, or voided the record, the
-// edit is refused with an error instead of overwriting.
-export function saveRecord(rec, action = 'edited', { base } = {}) {
+// fields meanwhile, review N3). If another phone changed one of the same fields, or voided or deleted the
+// record, the edit is refused with an error instead of overwriting.
+// `check(candidate)` → error texts: run on the EXACT record that would be stored (after merging), at its
+// final time and place in the history; nothing is stored if it returns any (review N7, N8). Only an explicit
+// create ('created') may create a record; an edit of a record that is gone never brings it back (review N9).
+// The checks every save runs on the exact record that would be stored (the screen adds the opening-stock
+// checks): the form rules, then this record at its own place in the history and every other record that
+// touches the same cartons (review #6, #13, #17, #19, N1, N6, N7, N8).
+export function saveChecks(cand, { count = false, extra = null } = {}) {
+  const errs = validate(cand, { docNoTaken: !!docNoTaken(cand.type, cand.docNo, cand.id), count, whCodes: (state.settings.warehouses || []).map((w) => w.code) });
+  if (extra) errs.push(...extra(cand));
+  if (errs.length) return errs;
+  const all = [...state.records.values()];
+  const next = [...all.filter((r) => r.id !== cand.id), cand];
+  for (const p of historyProblems(next, cand.id, all)) errs.push(p.self ? p.errors.join(' ') : tr(`${p.rec.docNo} would no longer add up: ${p.errors.join(' ')}`, `${p.rec.docNo} sẽ không còn khớp: ${p.errors.join(' ')}`));
+  return errs;
+}
+// Tests only: a fake database that records what would be sent.
+export function __testBackend(b) { backend = b; }
+
+export class SaveRefused extends Error { constructor(errors) { super(errors.join(' ')); this.errors = errors; } }
+export function saveRecord(rec, action = 'edited', { base, check } = {}) {
   const now = Date.now();
   const prev = state.records.get(rec.id);
-  if (!prev) {
+  const gone = tr('This record was deleted or voided on another phone. Your change was NOT saved.', 'Chứng từ này đã bị xóa hoặc hủy trên máy khác. Thay đổi của bạn CHƯA được lưu.');
+  if (action === 'created') {
+    if (prev || deletedIds.has(rec.id)) throw new SaveRefused([tr('This record is already saved. Open it from Records to change it.', 'Chứng từ này đã được lưu. Mở từ Danh sách chứng từ để sửa.')]);
     const out = { ...rec, docNo: clean(rec.docNo), createdAt: rec.createdAt || now, updatedAtClient: now, rev: 1, history: [...(rec.history || []), historyEntry('created')].slice(-50) };
+    const errs = check ? check(out) : [];
+    if (errs.length) throw new SaveRefused(errs);
     state.records.set(out.id, out);
     emit();
     backend.saveRecord(out).catch((e) => toast(`Sync error: ${e.message || e}`, 'bad', 6000));
     learnFromRecord(out);
     return out;
   }
-  if (prev.status === 'void' || prev.deleted) throw new Error(tr('This record was voided on another phone. Your change was NOT saved.', 'Chứng từ này đã bị hủy trên máy khác. Thay đổi của bạn CHƯA được lưu.'));
+  if (!prev || prev.deleted || deletedIds.has(rec.id) || prev.status === 'void') throw new SaveRefused([gone]);
   const from = base || prev;
   const changed = {};
   const clash = [];
@@ -312,9 +335,11 @@ export function saveRecord(rec, action = 'edited', { base } = {}) {
     if (base && !same(prev[k], from[k]) && !same(prev[k], rec[k])) clash.push(k);
     changed[k] = k === 'docNo' ? clean(rec[k]) : rec[k] ?? null;
   }
-  if (clash.length) throw new Error(tr(`Someone changed the same part of this record on another phone (${clash.join(', ')}). Your change was NOT saved: close, open the record again and redo it.`, `Có người đã sửa cùng phần này trên máy khác (${clash.join(', ')}). Thay đổi của bạn CHƯA được lưu: đóng, mở lại chứng từ và làm lại.`));
+  if (clash.length) throw new SaveRefused([tr(`Someone changed the same part of this record on another phone (${clash.join(', ')}). Your change was NOT saved: close, open the record again and redo it.`, `Có người đã sửa cùng phần này trên máy khác (${clash.join(', ')}). Thay đổi của bạn CHƯA được lưu: đóng, mở lại chứng từ và làm lại.`)]);
   const h = historyEntry(action);
   const out = { ...prev, ...changed, rev: (prev.rev || 0) + 1, updatedAtClient: now, history: [...(prev.history || []), h].slice(-50) };
+  const errs = check ? check(out) : [];
+  if (errs.length) throw new SaveRefused(errs);
   state.records.set(out.id, out);
   emit();
   backend.patchRecord(out.id, { ...changed, rev: out.rev, updatedAtClient: now }, { push: h }).catch((e) => toast(`Sync error: ${e.message || e}`, 'bad', 6000));
@@ -327,14 +352,22 @@ export function saveRecord(rec, action = 'edited', { base } = {}) {
 export function statusProblems(id, status) {
   const all = [...state.records.values()];
   const next = all.map((r) => (r.id === id ? { ...r, status } : r));
-  const out = historyProblems(next, id, all);
-  if (status === 'active') { const me = next.find((r) => r.id === id); const own = recheckRecord(me, next); if (own.length) out.unshift({ rec: me, errors: own }); }
-  return out;
+  return historyProblems(next, id, all); // restoring also checks the record itself at its place (self)
+}
+
+// Records that stop void / restore: those using labels this record created (they would lose their cartons),
+// and those whose quantities would stop adding up. A stock count that only LOOKED at a carton never blocks
+// (review N10). Checked again inside voidRecord / restoreRecord, not only on the screen.
+export function statusBlockers(id, status) {
+  const recs = [...(status === 'void' ? dependants([...state.records.values()], id, { direct: true }) : []), ...statusProblems(id, status).map((p) => p.rec)];
+  return [...new Map(recs.map((r) => [r.id, r])).values()];
 }
 
 export function voidRecord(id, reason) {
   const rec = getRecord(id);
   if (!rec) return;
+  const dep = statusBlockers(id, 'void');
+  if (dep.length) throw new SaveRefused([tr(`Cannot void: it is used by ${dep.map((r) => r.docNo).join(', ')}. Void ${dep.length === 1 ? 'that one' : 'those'} first.`, `Không hủy được: phiếu này được dùng bởi ${dep.map((r) => r.docNo).join(', ')}. Hãy hủy ${dep.length === 1 ? 'phiếu đó' : 'các phiếu đó'} trước.`)]);
   patch(id, { status: 'void', voidReason: reason, voidedAt: Date.now() }, {}, 'voided');
 }
 
@@ -378,6 +411,8 @@ export function recordsUsingCartonsOf(id, opts) {
 export function restoreRecord(id) {
   const rec = getRecord(id);
   if (!rec) return;
+  const dep = statusBlockers(id, 'active');
+  if (dep.length) throw new SaveRefused([tr(`Cannot restore: ${dep.map((r) => r.docNo).join(', ')} would no longer add up. Void that first, or keep this one void.`, `Không khôi phục được: ${dep.map((r) => r.docNo).join(', ')} sẽ không còn khớp. Hủy phiếu đó trước, hoặc giữ phiếu này ở trạng thái hủy.`)]);
   patch(id, { status: 'active', voidReason: '', voidedAt: null }, {}, 'restored');
 }
 

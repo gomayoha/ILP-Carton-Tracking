@@ -2,9 +2,9 @@
 
 import { html, useState, useEffect, useRef } from '../../vendor/preact-htm.js';
 import { tr } from '../i18n.js';
-import { useStore, getRecord, newRecord, saveRecord, docNoTaken, nextDocNo, findCarton, cartonLocation, toast, state, PRACTICE } from '../store.js';
+import { useStore, getRecord, newRecord, saveRecord, saveChecks, docNoTaken, nextDocNo, findCarton, cartonLocation, toast, state, PRACTICE } from '../store.js';
 import { Icon, Btn, Field, Input, NumInput, Select, ItemPicker, WhSelect, PageHead, Modal, Chip } from '../components.js';
-import { UNITS, FSC, perCartonNotation, handNotation, split, notation, totals, validate, typeName, scanGroups, unitLabel, recordCartons, pickFromLines, pickProgress, pickSuggest, currentStock, locLabel, closestCode, shelfCount, qtyText, openingSort, openingChecks, shelvesAlreadyStocked, OPENING_SUPPLIER, scanDecision, returnRoom, checkScans, historyProblems, pickPlan } from '../model.js';
+import { UNITS, FSC, perCartonNotation, handNotation, split, notation, totals, validate, typeName, scanGroups, unitLabel, recordCartons, pickFromLines, pickProgress, pickSuggest, currentStock, locLabel, closestCode, shelfCount, qtyText, openingSort, openingChecks, shelvesAlreadyStocked, OPENING_SUPPLIER, scanDecision, returnRoom, historyProblems, pickPlan } from '../model.js';
 import { num, round, fmtNum, fmtDec, newId, today, clean, go, normLoc } from '../util.js';
 import { parseScan } from '../qr.js';
 import { Scanner, feedback } from './scanner.js';
@@ -142,7 +142,8 @@ function ScanModal({ recRef, setRec, onClose }) {
     const allStock = currentStock(others, { withUsed: true });
     const any = allStock.find((x) => x.cid === c.id);
     const now = any && (!any.used || cur.ret || cur.count) ? any : undefined;
-    const rr = cur.ret ? returnRoom(others, c.id, cur.toWh, cur.fromWh, allStock) : null;
+    if (cur.ret && !clean(cur.reqNo)) { feedback(false); add(`${p.cartonId} — ${tr('NOT taken: type the GR number of the issue first', 'KHÔNG nhận: nhập số GR của phiếu xuất trước')}`, 'bad'); return; }
+    const rr = cur.ret ? returnRoom(others, c.id, cur.toWh, cur.fromWh, allStock, cur.reqNo) : null;
     const d = scanDecision(cur, c, now, { gone: !now, room: rr ? rr.room : undefined });
     const tag = `${c.code} · ${p.cartonId}`;
     if (!d.add) {
@@ -155,7 +156,7 @@ function ScanModal({ recRef, setRec, onClose }) {
         otherWh: tr(`NOT taken: the system has it in ${d.wh}, not ${cur.type === 'putaway' ? cur.toWh : cur.fromWh}. Record a transfer first.`, `KHÔNG nhận: hệ thống ghi ở kho ${d.wh}, không phải ${cur.type === 'putaway' ? cur.toWh : cur.fromWh}. Hãy lập phiếu chuyển kho trước.`),
         notOnList: tr('NOT taken: this item is not on the pick list', 'KHÔNG nhận: mã này không có trong danh sách lấy hàng'),
         enough: tr('NOT taken: enough of this item is picked already', 'KHÔNG nhận: mã này đã lấy đủ'),
-        notIssued: tr('NOT taken: nothing from this unit was given to Production', 'KHÔNG nhận: đơn vị này chưa giao cho sản xuất'),
+        notIssued: tr(`NOT taken: nothing from this unit was given to Production under ${clean(cur.reqNo)}. Check the GR number.`, `KHÔNG nhận: đơn vị này không được giao cho sản xuất theo ${clean(cur.reqNo)}. Kiểm tra lại số GR.`),
       }[d.why] || tr('NOT taken', 'KHÔNG nhận');
       feedback(false); add(`${tag} — ${msg}`, d.why === 'dup' ? 'warn' : 'bad'); return;
     }
@@ -325,7 +326,7 @@ function ImportPackingList({ rec, setRec }) {
 
 // ── Opening stock: what to fix before printing ──────────────────────────────
 // The "I checked" approval belongs to exactly this warehouse and these lines; any change cancels it (review R5).
-const openingSig = (r, dup) => JSON.stringify([r.toWh, (r.lines || []).filter((l) => clean(l.code) || num(l.qty) > 0).map((l) => [clean(l.code).toUpperCase(), num(l.qty), num(l.ppc), l.unit || '', normLoc(l.location)]), (dup || []).map((d) => [d.loc, d.cartons])]);
+const openingSig = (r, dup) => JSON.stringify([r.toWh, (r.lines || []).filter((l) => clean(l.code) || num(l.qty) > 0).map((l) => [clean(l.code).toUpperCase(), num(l.qty), num(l.ppc), l.unit || '', normLoc(l.location)]), (dup || []).map((d) => [d.loc, d.cartons, d.cids || []])]);
 function OpeningPanel({ rec, setRec }) {
   const st = useStore();
   const c = openingChecks(rec.lines);
@@ -497,34 +498,21 @@ export function RecordForm({ type: typeProp, editId, copyFrom }) {
       const res = shelfCount(currentStock([...state.records.values()].filter((r) => r.id !== rec.id)), clean_.toWh, clean_.loc, (clean_.scans || []).map((x) => x.cid));
       clean_.countResult = { expected: res.expected, found: res.found, missing: res.missing, extra: res.extra };
     }
-    const errs = validate(clean_, { docNoTaken: !!taken, count: isCount, whCodes: (state.settings.warehouses || []).map((w) => w.code) });
-    // Every scan is checked again now, against the warehouse, shelf, pick list and quantities as they are
-    // at saving (they may have been changed after scanning) (review #6, #13, #19).
-    if ((clean_.scans || []).length && !isCount) {
-      const others = [...state.records.values()].filter((r) => r.id !== rec.id);
-      const stockO = currentStock(others, { withUsed: !!clean_.ret });
-      const rooms = {};
-      if (clean_.ret) for (const x of clean_.scans) rooms[x.cid] = returnRoom(others, x.cid, clean_.toWh, clean_.fromWh, stockO).room;
-      errs.push(...checkScans(clean_, stockO, { rooms }));
-    }
-    if (isOpening) {
+    // Everything is checked on the EXACT record that will be stored: for an edit, the user's changes merged
+    // onto the latest copy; for a new record, with its real save time, so it sits at its real place in the
+    // history (review N7, N8). saveRecord runs this check and stores nothing if it finds a problem.
+    const check = (cand) => saveChecks(cand, { count: isCount, extra: isOpening ? (c) => {
+      const errs = [];
       // Uploading the same stock twice is blocked, not only warned (review #14); one record stays under the size limit.
-      const dupShelves = shelvesAlreadyStocked(currentStock([...state.records.values()].filter((r) => r.id !== rec.id)), clean_.toWh, clean_.lines);
-      if (dupShelves.length && clean_.dupOk !== openingSig(clean_, dupShelves)) errs.push(tr('These shelves already have stock in the system: confirm in the box above, or do not save this sheet again.', 'Các kệ này đã có hàng trong hệ thống: xác nhận ở ô phía trên, hoặc không lưu lại file này.'));
-      if (openingChecks(clean_.lines).tooBig) errs.push(tr('Too many cartons for one record: split the sheet, one upload per rack.', 'Quá nhiều thùng cho một phiếu: chia file, mỗi dãy kệ tải một lần.'));
-    }
-    // Every other record that touches the same cartons must still balance after this change (review #17,
-    // #19, N1): e.g. an issue reduced below what came back, or opening lines replaced under a shipment.
-    if (!errs.length) {
-      const all = [...state.records.values()];
-      const next = [...all.filter((r) => r.id !== clean_.id), { ...(editing || {}), ...clean_, status: 'active' }];
-      for (const p of historyProblems(next, clean_.id, all)) errs.push(tr(`${p.rec.docNo} would no longer add up: ${p.errors.join(' ')}`, `${p.rec.docNo} sẽ không còn khớp: ${p.errors.join(' ')}`));
-    }
-    setErrors(errs);
-    if (errs.length) { window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
+      const dupShelves = shelvesAlreadyStocked(currentStock([...state.records.values()].filter((r) => r.id !== c.id)), c.toWh, c.lines);
+      if (dupShelves.length && c.dupOk !== openingSig(c, dupShelves)) errs.push(tr('These shelves already have stock in the system: confirm in the box above, or do not save this sheet again.', 'Các kệ này đã có hàng trong hệ thống: xác nhận ở ô phía trên, hoặc không lưu lại file này.'));
+      if (openingChecks(c.lines).tooBig) errs.push(tr('Too many cartons for one record: split the sheet, one upload per rack.', 'Quá nhiều thùng cho một phiếu: chia file, mỗi dãy kệ tải một lần.'));
+      return errs;
+    } : null });
     let saved;
-    try { saved = saveRecord(clean_, editing ? 'edited' : 'created', { base: baseRef.current }); }
-    catch (e) { setErrors([e.message || String(e)]); window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
+    try { saved = saveRecord(editing ? clean_ : { ...clean_, createdAt: undefined }, editing ? 'edited' : 'created', { base: baseRef.current, check }); }
+    catch (e) { setErrors(e.errors || [e.message || String(e)]); window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
+    setErrors([]);
     if (!editing) try { localStorage.removeItem(draftKey(dKey)); } catch {}
     toast(isCount ? tr(`Shelf ${saved.loc} counted: ${saved.countResult.found} of ${saved.countResult.expected} found, ${saved.countResult.missing.length} missing, ${saved.countResult.extra.length} extra.`, `Đã kiểm kê kệ ${saved.loc}: tìm thấy ${saved.countResult.found} / ${saved.countResult.expected}, thiếu ${saved.countResult.missing.length}, thừa ${saved.countResult.extra.length}.`)
       : isOpening ? tr(`Opening stock ${saved.docNo} saved: ${labels} stickers to print.`, `Đã lưu tồn đầu kỳ ${saved.docNo}: ${labels} nhãn cần in.`)
@@ -594,7 +582,7 @@ export function RecordForm({ type: typeProp, editId, copyFrom }) {
           <${Field} label=${tr('Country of origin', 'Xuất xứ')}><${Input} value=${rec.origin} onInput=${(v) => set({ origin: v, originAuto: false })} /></${Field}>
           <${Field} label=${tr('Receipt note no. (PNK)', 'Số phiếu nhập kho (PNK)')}><${Input} value=${rec.noteNo} onInput=${(v) => set({ noteNo: v })} /></${Field}>`}
         ${raw && html`
-          <${Field} label=${raw === 'issue' ? tr('Request no. (GR)', 'Số phiếu yêu cầu (GR)') : tr('Return request no.', 'Số phiếu trả')} required=${raw === 'issue'} hint=${raw === 'issue' ? tr('The number on Production\'s paper request', 'Số trên phiếu yêu cầu giấy của sản xuất') : tr('Optional', 'Tùy chọn')}><${Input} value=${rec.reqNo || ''} onInput=${(v) => set({ reqNo: v })} placeholder="GR 05.2026" /></${Field}>
+          <${Field} label=${raw === 'issue' ? tr('Request no. (GR)', 'Số phiếu yêu cầu (GR)') : tr('GR no. of the issue', 'Số GR của phiếu xuất')} required hint=${raw === 'issue' ? tr('The number on Production\'s paper request', 'Số trên phiếu yêu cầu giấy của sản xuất') : tr('The GR the goods were given out under. Leftovers can only come back against it.', 'Số GR khi xuất hàng. Hàng thừa chỉ được trả về theo số này.')}><${Input} value=${rec.reqNo || ''} onInput=${(v) => set({ reqNo: v })} placeholder="GR 05.2026" /></${Field}>
           ${raw === 'issue' ? html`<${Field} label=${tr('Requested by', 'Người yêu cầu')}><${Input} value=${rec.requestedBy || ''} onInput=${(v) => set({ requestedBy: v })} /></${Field}>
           <${Field} label=${tr('Approved by (Production Manager)', 'Người duyệt (Quản lý sản xuất)')}><${Input} value=${rec.approvedBy || ''} onInput=${(v) => set({ approvedBy: v })} /></${Field}>`
           : html`<${Field} label=${tr('Returned by', 'Người trả')}><${Input} value=${rec.returnedBy || ''} onInput=${(v) => set({ returnedBy: v })} /></${Field}>`}`}

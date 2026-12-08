@@ -437,6 +437,8 @@ export function validate(rec, { docNoTaken, count, whCodes } = {}) {
     return errors;
   }
   if (rec.issue) req(clean(rec.reqNo), 'Request number (GR) is required.', 'Cần nhập số phiếu yêu cầu (GR).');
+  // Leftovers go back against the GR they were given out under (review N6): without it the room would be pooled.
+  if (rec.ret) req(clean(rec.reqNo), 'GR number of the issue is required (the request the goods were given out under).', 'Cần nhập số GR của phiếu xuất (phiếu yêu cầu đã xuất hàng).');
   if (rec.type === 'inbound') { if (!rec.opening) req(clean(rec.supplier), 'Supplier is required.', 'Cần nhập nhà cung cấp.'); req(rec.toWh, 'Receiving warehouse is required.', 'Cần chọn kho nhận.'); }
   else if (rec.type === 'shipment') req(rec.fromWh || !(rec.scans || []).length, 'Choose the warehouse the goods leave from.', 'Cần chọn kho xuất hàng.');
   else {
@@ -677,7 +679,9 @@ export function moveCarton(c, r, s) {
   Object.assign(c, { wh: r.toWh, loc: '' });
 }
 
-const recOrder = (a, b) => (a.date || '').localeCompare(b.date || '') || (a.createdAt || 0) - (b.createdAt || 0);
+// One fixed order for every replay (stock, history checks): date, then time saved, then record ID, so two
+// records saved at the same moment never each count the other as "before" (review N7).
+export const recOrder = (a, b) => (a.date || '').localeCompare(b.date || '') || (a.createdAt || 0) - (b.createdAt || 0) || String(a.id || '').localeCompare(String(b.id || ''));
 
 // withUsed: also list raw-material units given in full to Production (flag `used`), e.g. to scan them back.
 // onProblem: called for every scan that took something that was not there when it happened (two phones
@@ -714,6 +718,15 @@ export function currentStock(records, { withUsed = false, onProblem = null } = {
 export function stockConflicts(records) {
   const out = [];
   currentStock(records, { withUsed: true, onProblem: (p) => out.push(p) });
+  // Two phones editing the same shipment offline can each stay within the pick list, yet the merged record
+  // takes more than asked (review N8): shown here too, since no phone saw it at saving.
+  for (const r of records) {
+    if (r.type !== 'shipment' || r.status === 'void' || r.deleted || !(r.pick || []).length) continue;
+    const want = new Map(r.pick.map((p) => [p.code, num(p.qty)]));
+    const got = new Map();
+    for (const sc of r.scans || []) got.set(sc.code, round((got.get(sc.code) || 0) + num(sc.qty ?? sc.full), 3));
+    for (const [code, q] of got) if (!want.has(code) || q > want.get(code)) out.push({ rec: r, code, why: 'pickOver', took: q, had: want.get(code) || 0 });
+  }
   return out;
 }
 
@@ -748,12 +761,12 @@ export function scanDecision(cur, c, now, { gone = false, room } = {}) {
 // Other active records that depend on record `id` (review #17): they scanned cartons this record created,
 // or (for restoring a voided record) they scanned the same cartons since. Void / delete / restore must not
 // leave them pointing at cartons that vanished or were moved twice.
-export function dependants(records, id) {
+export function dependants(records, id, { direct = false } = {}) {
   // Voiding or restoring a record changes what happened to its cartons before every later record that
   // scanned them (e.g. an issue to Production and the return of the leftovers, review #17 / #19).
   const me = records.find((r) => r.id === id);
   const mine = new Set((me?.scans || []).map((s) => s.cid));
-  const later = (r) => me && recOrder(me, r) < 0;
+  const later = (r) => !direct && me && recOrder(me, r) < 0;
   return records.filter((r) => r.id !== id && r.status !== 'void' && !r.deleted
     && (r.scans || []).some((s) => s.from === id || String(s.cid).startsWith(id + '-') || (mine.has(s.cid) && later(r))));
 }
@@ -761,38 +774,43 @@ export function dependants(records, id) {
 // Every scan is checked again when the record is saved (review #6, #13, #19): the warehouse, shelf, pick
 // list or quantities may have been changed after scanning. `stock` = currentStock of every OTHER record
 // (withUsed for returns); `rooms` = { cid: returnRoom(...).room } for returns. Returns error texts.
-export function checkScans(rec, stock, { rooms = {} } = {}) {
+export function checkScans(rec, stock, opts = {}) {
+  return scanIssues(rec, stock, opts).map((x) => x.msg);
+}
+// The same checks as stable codes (review round 3): { key, d, msg }. `key` names the problem and the carton or
+// item, `d` is how far off it is, so a problem a record already had can be told apart from a new or worse one
+// even when the wording or the numbers in the message change.
+export function scanIssues(rec, stock, { rooms = {} } = {}) {
   if (rec.count) return [];
   const errors = [];
-  const err = (en, vi) => errors.push(tr(en, vi));
+  const add = (key, d, en, vi) => errors.push({ key, d: round(num(d), 3), msg: tr(en, vi) });
   const byId = new Map(stock.map((c) => [c.cid, c]));
   const seen = new Set();
   const got = new Map();
   for (const s of rec.scans || []) {
-    if (seen.has(s.cid)) { err(`Carton ${s.cid} is scanned twice.`, `Thùng ${s.cid} bị quét hai lần.`); continue; }
+    if (seen.has(s.cid)) { add('dup|' + s.cid, 1, `Carton ${s.cid} is scanned twice.`, `Thùng ${s.cid} bị quét hai lần.`); continue; }
     seen.add(s.cid);
     const c = byId.get(s.cid);
     const q = s.qty === undefined || s.qty === null ? (c ? num(c.qty) : 0) : num(s.qty);
     got.set(s.code, round((got.get(s.code) || 0) + q, 3));
+    // The carton must still be the item and unit it was scanned as (its line may have been changed since, review #6).
+    if (c && (rec.ret || !c.used) && s.code && c.code !== s.code) add('code|' + s.cid, 1, `Carton ${s.cid} was scanned as ${s.code} but is now ${c.code}. Scan it again.`, `Thùng ${s.cid} được quét là ${s.code} nhưng nay là ${c.code}. Hãy quét lại.`);
+    else if (c && (rec.ret || !c.used) && s.unit && c.unit && s.unit !== c.unit) add('unit|' + s.cid, 1, `Carton ${s.cid}: the unit changed (${s.unit} → ${c.unit}). Scan it again.`, `Thùng ${s.cid}: đơn vị đã đổi (${s.unit} → ${c.unit}). Hãy quét lại.`);
     if (rec.ret) {
-      if (c && s.code && c.code !== s.code) err(`Carton ${s.cid} was scanned as ${s.code} but is now ${c.code}. Scan it again.`, `Thùng ${s.cid} được quét là ${s.code} nhưng nay là ${c.code}. Hãy quét lại.`);
-      if (!c) err(`Carton ${s.cid} is not known as given to Production.`, `Thùng ${s.cid} không có trong hàng đã giao sản xuất.`);
-      else if (q > num(rooms[s.cid] ?? 0)) err(`Carton ${s.cid}: at most ${fmtQ(rooms[s.cid] ?? 0)} can come back.`, `Thùng ${s.cid}: tối đa ${fmtQ(rooms[s.cid] ?? 0)} được trả về.`);
+      if (!c) add('retUnknown|' + s.cid, 1, `Carton ${s.cid} is not known as given to Production.`, `Thùng ${s.cid} không có trong hàng đã giao sản xuất.`);
+      else if (q > num(rooms[s.cid] ?? 0)) add('retOver|' + s.cid, q - num(rooms[s.cid] ?? 0), `Carton ${s.cid}: at most ${fmtQ(rooms[s.cid] ?? 0)} can come back under this GR.`, `Thùng ${s.cid}: tối đa ${fmtQ(rooms[s.cid] ?? 0)} được trả về theo GR này.`);
       continue;
     }
-    if (!c || c.used) { err(`Carton ${s.cid} is not in stock any more.`, `Thùng ${s.cid} không còn trong kho.`); continue; }
-    // The carton must still be the item it was scanned as (its line may have been changed since, review #6).
-    if (s.code && c.code !== s.code) err(`Carton ${s.cid} was scanned as ${s.code} but is now ${c.code}. Scan it again.`, `Thùng ${s.cid} được quét là ${s.code} nhưng nay là ${c.code}. Hãy quét lại.`);
-    else if (s.unit && c.unit && s.unit !== c.unit) err(`Carton ${s.cid}: the unit changed (${s.unit} → ${c.unit}). Scan it again.`, `Thùng ${s.cid}: đơn vị đã đổi (${s.unit} → ${c.unit}). Hãy quét lại.`);
+    if (!c || c.used) { add('gone|' + s.cid, 1, `Carton ${s.cid} is not in stock any more.`, `Thùng ${s.cid} không còn trong kho.`); continue; }
     const where = rec.type === 'putaway' ? rec.toWh : rec.fromWh;
-    if (where && c.wh !== where) err(`Carton ${s.cid} is in ${c.wh}, not ${where}. Remove it or change the warehouse back.`, `Thùng ${s.cid} đang ở kho ${c.wh}, không phải ${where}. Xóa thùng hoặc đổi lại kho.`);
-    if (rec.type !== 'putaway' && q > num(c.qty)) err(`Carton ${s.cid}: ${fmtQ(q)} taken but only ${fmtQ(c.qty)} in it.`, `Thùng ${s.cid}: lấy ${fmtQ(q)} nhưng chỉ còn ${fmtQ(c.qty)}.`);
+    if (where && c.wh !== where) add('wh|' + s.cid, 1, `Carton ${s.cid} is in ${c.wh}, not ${where}. Remove it or change the warehouse back.`, `Thùng ${s.cid} đang ở kho ${c.wh}, không phải ${where}. Xóa thùng hoặc đổi lại kho.`);
+    if (rec.type !== 'putaway' && q > num(c.qty)) add('over|' + s.cid, q - num(c.qty), `Carton ${s.cid}: ${fmtQ(q)} taken but only ${fmtQ(c.qty)} in it.`, `Thùng ${s.cid}: lấy ${fmtQ(q)} nhưng chỉ còn ${fmtQ(c.qty)}.`);
   }
   if ((rec.pick || []).length && rec.type === 'shipment') {
     const want = new Map(rec.pick.map((p) => [p.code, num(p.qty)]));
     for (const [code, q] of got) {
-      if (!want.has(code)) err(`${code} is not on the pick list. Remove its cartons.`, `${code} không có trong danh sách lấy hàng. Hãy xóa các thùng đó.`);
-      else if (q > want.get(code)) err(`${code}: ${fmtQ(q)} taken but ${fmtQ(want.get(code))} asked. Take less from the last carton.`, `${code}: lấy ${fmtQ(q)} nhưng chỉ yêu cầu ${fmtQ(want.get(code))}. Lấy ít hơn từ thùng cuối.`);
+      if (!want.has(code)) add('pickNot|' + code, q, `${code} is not on the pick list. Remove its cartons.`, `${code} không có trong danh sách lấy hàng. Hãy xóa các thùng đó.`);
+      else if (q > want.get(code)) add('pickOver|' + code, q - want.get(code), `${code}: ${fmtQ(q)} taken but ${fmtQ(want.get(code))} asked. Take less from the last carton.`, `${code}: lấy ${fmtQ(q)} nhưng chỉ yêu cầu ${fmtQ(want.get(code))}. Lấy ít hơn từ thùng cuối.`);
     }
   }
   return errors;
@@ -805,8 +823,12 @@ const fmtQ = (v) => String(round(num(v), 3));
 export function returnRoom(records, cid, toWh, fromWh = 'PRO', stockWithUsed = null, reqNo = '') {
   const now = (stockWithUsed || currentStock(records, { withUsed: true })).find((c) => c.cid === cid);
   if (!now) return { room: 0, onShelf: false, now: null };
+  // Room is always per GR (review N6): no GR = nothing can come back. A return saved without a GR (older
+  // versions allowed it) still counts against every GR, so it can never be returned a second time.
   const gr = clean(reqNo).toUpperCase();
-  const sameGr = (r) => !gr || clean(r.reqNo).toUpperCase() === gr;
+  if (!gr) return { room: 0, onShelf: !(now.used || now.wh === fromWh) && now.wh === toWh, now, noGr: true };
+  const grOf = (r) => clean(r.reqNo).toUpperCase();
+  const sameGr = (r) => grOf(r) === gr;
   if (now.used || now.wh === fromWh) {
     // At Production: it goes back only to the warehouse it was issued from, under its own GR (review #19).
     const iss = now.used && records.find((r) => r.id === now.used.recId);
@@ -821,34 +843,47 @@ export function returnRoom(records, cid, toWh, fromWh = 'PRO', stockWithUsed = n
     for (const s of r.scans || []) {
       if (s.cid !== cid) continue;
       if (r.issue && r.fromWh === toWh && sameGr(r) && num(s.full) > 0 && num(s.qty) < num(s.full)) out += num(s.qty);
-      if (r.ret && r.toWh === toWh && sameGr(r) && s.onShelf) out -= num(s.qty);
+      if (r.ret && r.toWh === toWh && (sameGr(r) || !grOf(r)) && s.onShelf) out -= num(s.qty);
     }
   }
   return { room: Math.max(0, round(out, 3)), onShelf: true, now };
 }
 
-// After any change (save, edit, void, restore), every OTHER record that touches the same cartons must still
-// balance against what happened before it (review #17, #19, N1). `records` = the full set as it would be
-// after the change. Each such record is checked with checkScans against the stock of the records not after it.
-export function recheckRecord(D, records) {
-  const before = records.filter((r) => r.id !== D.id && recOrder(r, D) <= 0);
+// A record checked at ITS place in the history (review N7): only records before it in the one fixed order
+// (recOrder) count, never later stock. Used for the record being saved and for every record a change touches.
+export function recheckIssues(D, records) {
+  if (D.count || !(D.scans || []).length) return [];
+  const before = records.filter((r) => r.id !== D.id && recOrder(r, D) < 0);
   const stock = currentStock(before, { withUsed: !!D.ret });
   const rooms = {};
   if (D.ret) for (const s of D.scans || []) rooms[s.cid] = returnRoom(before, s.cid, D.toWh, D.fromWh, stock, D.reqNo).room;
-  return checkScans(D, stock, { rooms });
+  return scanIssues(D, stock, { rooms });
+}
+export function recheckRecord(D, records) {
+  return recheckIssues(D, records).map((x) => x.msg);
 }
 
-// Records whose scans would stop balancing because of the change to record `id`. Problems those records
-// already had before the change (`oldRecords`) are not blamed on it.
+// After any change (save, edit, void, restore) of record `id`: the record itself (if active) and every other
+// record that touches the same cartons must still balance at their own place in the history (review #17,
+// #19, N1, N7). `records` = the full set as it would be after the change, `oldRecords` = as it is now.
+// A problem a record already had before the change is not blamed on it, unless the change makes it worse;
+// problems are compared by code, carton / item and size, not by their wording (review round 3).
+// Returns [{ rec, errors, self }] (self = the changed record itself).
 export function historyProblems(records, id, oldRecords = null) {
   const me = records.find((r) => r.id === id) || (oldRecords || []).find((r) => r.id === id);
   const cids = new Set([...(me?.scans || []), ...((oldRecords || []).find((r) => r.id === id)?.scans || [])].map((s) => s.cid));
-  const touches = (r) => (r.scans || []).some((s) => s.from === id || String(s.cid).startsWith(id + '-') || cids.has(s.cid));
+  const touches = (r) => r.id === id || (r.scans || []).some((s) => s.from === id || String(s.cid).startsWith(id + '-') || cids.has(s.cid));
+  const active = (r) => r && r.status !== 'void' && !r.deleted;
   const out = [];
-  for (const D of records.filter((r) => r.id !== id && r.status !== 'void' && !r.deleted && touches(r)).sort(recOrder)) {
-    let errs = recheckRecord(D, records);
-    if (errs.length && oldRecords) { const was = new Set(recheckRecord(D, oldRecords)); errs = errs.filter((e) => !was.has(e)); }
-    if (errs.length) out.push({ rec: D, errors: errs });
+  for (const D of records.filter((r) => active(r) && touches(r)).sort(recOrder)) {
+    let errs = recheckIssues(D, records);
+    const old = oldRecords && oldRecords.find((r) => r.id === D.id);
+    if (errs.length && active(old)) {
+      const was = new Map();
+      for (const x of recheckIssues(old, oldRecords)) was.set(x.key, Math.max(was.get(x.key) ?? -1, x.d));
+      errs = errs.filter((x) => !was.has(x.key) || x.d > was.get(x.key) + 1e-9);
+    }
+    if (errs.length) out.push({ rec: D, errors: errs.map((x) => x.msg), self: D.id === id });
   }
   return out;
 }
@@ -955,8 +990,8 @@ export function openingChecks(lines, maxCartons = 3000) {
 export function shelvesAlreadyStocked(stock, wh, lines) {
   const want = new Set((lines || []).map((l) => normLoc(l.location)).filter(Boolean));
   const by = new Map();
-  for (const c of stock) if (c.wh === wh && c.loc && want.has(c.loc)) by.set(c.loc, (by.get(c.loc) || 0) + 1);
-  return [...by].map(([loc, cartons]) => ({ loc, cartons })).sort((a, b) => locCompare(a.loc, b.loc));
+  for (const c of stock) if (c.wh === wh && c.loc && want.has(c.loc)) { if (!by.has(c.loc)) by.set(c.loc, []); by.get(c.loc).push(c.cid); }
+  return [...by].map(([loc, ids]) => ({ loc, cartons: ids.length, cids: ids.sort() })).sort((a, b) => locCompare(a.loc, b.loc));
 }
 
 // ── Standard stock data (one format for every warehouse) ────────────────────

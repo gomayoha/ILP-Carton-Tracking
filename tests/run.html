@@ -15,10 +15,10 @@
 <p>Open this page from the local server (e.g. http://127.0.0.1:8765/tests/run.html). Every line should be green.</p>
 <div id="out"></div>
 <script type="module">
-  import { split, notation, packingRows, totals, movementBlocks, recordCartons, fmtWO, validate, handNotation, perCartonNotation, receiptState, hasReceipt, scanGroups, packingListLines, cartonPallet, excelDate, pickFromLines, pickProgress, currentStock, stockByLocation, rackOf, locLabel, cartonLedger, stockDataRows, STOCK_DATA_HEADER, textToLines, linesToTable, docNum, parseDims, docPO, pickSuggest, pickPlan, docSupplier, docNumber, qrInRows, STOCK_IN_HEADER, looseLines, closestCode, supplierStickerRows, supplierEmail, shelfCount, expandLocs, locParts, openingSort, openingChecks, recKind, moveCarton, shelvesAlreadyStocked, qtyText, mergeUnits, scanDecision, returnRoom, UNITS, dependants, checkScans, historyProblems, stockConflicts } from '../src/model.js';
+  import { split, notation, packingRows, totals, movementBlocks, recordCartons, fmtWO, validate, handNotation, perCartonNotation, receiptState, hasReceipt, scanGroups, packingListLines, cartonPallet, excelDate, pickFromLines, pickProgress, currentStock, stockByLocation, rackOf, locLabel, cartonLedger, stockDataRows, STOCK_DATA_HEADER, textToLines, linesToTable, docNum, parseDims, docPO, pickSuggest, pickPlan, docSupplier, docNumber, qrInRows, STOCK_IN_HEADER, looseLines, closestCode, supplierStickerRows, supplierEmail, shelfCount, expandLocs, locParts, openingSort, openingChecks, recKind, moveCarton, shelvesAlreadyStocked, qtyText, mergeUnits, scanDecision, returnRoom, UNITS, dependants, checkScans, historyProblems, stockConflicts, recheckRecord, scanIssues } from '../src/model.js';
   import { incrementDocNo, norm, num } from '../src/util.js';
   import { parseScan, cartonPayload, locationPayload } from '../src/qr.js';
-  import { DEFAULT_SETTINGS } from '../src/store.js';
+  import { DEFAULT_SETTINGS, state as store, saveRecord, saveChecks, statusBlockers, voidRecord, deleteRecord, __testBackend } from '../src/store.js';
   import { sampleRecords } from '../src/sample.js';
 
   const out = document.getElementById('out');
@@ -196,7 +196,7 @@
   const opC = openingChecks(opL);
   eq('opening: checks', [opC.lines, opC.cartons, opC.shelves, opC.noLoc, opC.noDate, opC.noPpc, opC.tooBig], [4, 8, 2, ['ILP2'], ['ILP2'], ['ILP3'], false]);
   eq('opening: too big for one record', openingChecks([{ code: 'X', qty: 3001, ppc: 1, location: 'A0101' }]).tooBig, true);
-  eq('opening: shelves already stocked (uploaded twice?)', shelvesAlreadyStocked([{ cid: 'a', wh: 'PACK', loc: 'A0101' }, { cid: 'b', wh: 'PACK', loc: 'A0101' }, { cid: 'c', wh: 'FR', loc: 'A0202' }, { cid: 'd', wh: 'PACK', loc: 'A0303' }], 'PACK', opL), [{ loc: 'A0101', cartons: 2 }]);
+  eq('opening: shelves already stocked (uploaded twice?)', shelvesAlreadyStocked([{ cid: 'a', wh: 'PACK', loc: 'A0101' }, { cid: 'b', wh: 'PACK', loc: 'A0101' }, { cid: 'c', wh: 'FR', loc: 'A0202' }, { cid: 'd', wh: 'PACK', loc: 'A0303' }], 'PACK', opL), [{ loc: 'A0101', cartons: 2, cids: ['a', 'b'] }]);
   eq('opening: no supplier needed', validate({ type: 'inbound', opening: true, docNo: 'OS1', date: '2026-12-30', toWh: 'PACK', lines: [{ code: 'ILP1', qty: 10, ppc: 10 }] }), []);
   eq('supplier receipt still needs a supplier', validate({ type: 'inbound', docNo: 'S1', date: '2026-12-30', toWh: 'PACK', lines: [{ code: 'ILP1', qty: 10, ppc: 10 }] }).length, 1);
   eq('opening is not a stock-report movement', movementBlocks({ type: 'inbound', opening: true, toWh: 'PACK', date: '2026-12-30', lines: [{ ln: 1, code: 'ILP1', qty: 10, ppc: 10 }] }, { warehouses: [] }).length, 0);
@@ -377,10 +377,10 @@
     const sh40 = shipQ(40);
     eq('#19 nothing given to Production → nothing can come back', returnRoom([R, sh40], C(1), 'PACK').room, 0);
     const iss30 = { id: 'REVIS001', type: 'transfer', issue: true, reqNo: 'GR 9', fromWh: 'PACK', toWh: 'PRO', date: '2026-12-03', createdAt: 3, status: 'active', scans: [{ cid: C(3), code: 'ITEM1', qty: 30, full: 100 }] };
-    const ret20 = { id: 'REVRT001', type: 'transfer', ret: true, fromWh: 'PRO', toWh: 'PACK', date: '2026-12-04', createdAt: 4, status: 'active', scans: [{ cid: C(3), code: 'ITEM1', qty: 20, full: 30, onShelf: true }] };
+    const ret20 = { id: 'REVRT001', type: 'transfer', ret: true, reqNo: 'GR 9', fromWh: 'PRO', toWh: 'PACK', date: '2026-12-04', createdAt: 4, status: 'active', scans: [{ cid: C(3), code: 'ITEM1', qty: 20, full: 30, onShelf: true }] };
     eq('#19 a carton in another warehouse is not a leftover', returnRoom([R], C(2), 'PRINT').room, 0);
-    eq('#19 a unit at Production comes back with what it has', returnRoom([R, { ...iss30, id: 'REVIS002', scans: [{ cid: C(2), code: 'ITEM1', qty: 100, full: 100 }] }], C(2), 'PACK').room, 100);
-    eq('#19 30 given out → at most 30 back; after 20 back, 10 more', [returnRoom([R, iss30], C(3), 'PACK').room, returnRoom([R, iss30, ret20], C(3), 'PACK').room], [30, 10]);
+    eq('#19 a unit at Production comes back with what it has', returnRoom([R, { ...iss30, id: 'REVIS002', scans: [{ cid: C(2), code: 'ITEM1', qty: 100, full: 100 }] }], C(2), 'PACK', 'PRO', null, 'GR 9').room, 100);
+    eq('#19 30 given out → at most 30 back; after 20 back, 10 more', [returnRoom([R, iss30], C(3), 'PACK', 'PRO', null, 'GR 9').room, returnRoom([R, iss30, ret20], C(3), 'PACK', 'PRO', null, 'GR 9').room], [30, 10]);
     // #6 a scan the app refuses is NOT added
     const stock = currentStock([R]);
     const at = (id) => stock.find((c) => c.cid === id);
@@ -404,7 +404,7 @@
     // ── ChatGPT re-check of v1.11.0 (acceptance tests 1–8, R1–R6) ──
     // Test 1: issue 30, return 30, then void the issue → refused (never 130 from 100)
     const iss1 = { id: 'ACCIS001', type: 'transfer', issue: true, reqNo: 'GR1', fromWh: 'PACK', toWh: 'PRO', date: '2026-12-03', createdAt: 3, status: 'active', scans: [{ cid: C(1), code: 'ITEM1', qty: 30, full: 100 }] };
-    const ret1 = { id: 'ACCRT001', type: 'transfer', ret: true, fromWh: 'PRO', toWh: 'PACK', date: '2026-12-04', createdAt: 4, status: 'active', scans: [{ cid: C(1), code: 'ITEM1', qty: 30, full: 30, onShelf: true }] };
+    const ret1 = { id: 'ACCRT001', type: 'transfer', ret: true, reqNo: 'GR1', fromWh: 'PRO', toWh: 'PACK', date: '2026-12-04', createdAt: 4, status: 'active', scans: [{ cid: C(1), code: 'ITEM1', qty: 30, full: 30, onShelf: true }] };
     eq('acc 1: the return depends on the issue, so the issue cannot be voided', dependants([R, iss1, ret1], 'ACCIS001').map((r) => r.id), ['ACCRT001']);
     eq('acc 1: balance stays 100', currentStock([R, iss1, ret1]).find((c) => c.cid === C(1)).qty, 100);
     eq('acc 1: a return of 60 against room 30 fails at save', checkScans({ ...ret1, scans: [{ cid: C(1), code: 'ITEM1', qty: 60, full: 30, onShelf: true }] }, currentStock([R, iss1], { withUsed: true }), { rooms: { [C(1)]: 30 } }).length, 1);
@@ -461,10 +461,103 @@
     const offA = shipQ(70, { id: 'EMUSHA01', docNo: 'SH-A', createdAt: 5 }), offB = shipQ(70, { id: 'EMUSHB01', docNo: 'SH-B', createdAt: 6 });
     eq('#4 two offline phones took 140 of 100 → the later record is flagged', stockConflicts([R, offA, offB]).map((p) => [p.rec.id, p.why, p.had, p.took]), [['EMUSHB01', 'tooMuch', 30, 70]]);
     eq('#4 after voiding it, no conflict', stockConflicts([R, offA, { ...offB, status: 'void' }]), []);
+    // N8 offline: two phones each stayed within the pick list, the merged shipment takes 80 of 40 asked → shown
+    const pk = shipQ(80, { id: 'EMUSHP01', pick: [{ code: 'ITEM1', qty: 40 }] });
+    eq('N8 offline merge: shipment over its pick list is listed as a conflict', stockConflicts([R, pk]).map((p) => [p.rec.id, p.why, p.took, p.had]), [['EMUSHP01', 'pickOver', 80, 40]]);
+    eq('N8 offline merge control: within the pick list → no conflict', stockConflicts([R, shipQ(40, { pick: [{ code: 'ITEM1', qty: 40 }] })]), []);
     eq('#4 a carton shipped twice in full is flagged', stockConflicts([R, shipQ(100, { id: 'EMUSHC01' }), shipQ(100, { id: 'EMUSHD01', createdAt: 7 })]).map((p) => [p.rec.id, p.why]), [['EMUSHD01', 'gone']]);
     // N4: the plan for a 200 request where carton 2 replaced carton 1: one more carton from stock, no shortage
     const plan4 = pickPlan({ fromWh: 'PACK', pick: [{ code: 'ITEM1', qty: 200 }], scans: [{ cid: C(2), code: 'ITEM1', qty: 100, full: 100 }] }, currentStock([R]));
     eq('N4: one plan: 100 more from stock, nothing short', [plan4.rows.reduce((a, g) => a + g.qty, 0), plan4.short.length], [100, 0]);
+  }
+
+  {
+    // ── ChatGPT round 3 counterexamples (synthetic: receipt ABCDEFGH, 1 Jan, 100 pcs of X in PACK) ──
+    const X = { id: 'ABCDEFGH', type: 'inbound', toWh: 'PACK', supplier: 'S', docNo: 'RC1', date: '2026-01-01', createdAt: 1, status: 'active', lines: [{ ln: 1, code: 'X', qty: 100, ppc: 100, unit: 'piece', location: 'A0101' }] };
+    const XC = 'ABCDEFGH-1-1';
+    const issX = { id: 'R3ISS001', type: 'transfer', issue: true, reqNo: 'GR1', docNo: 'IS1', fromWh: 'PACK', toWh: 'PRO', date: '2026-01-02', createdAt: 2, status: 'active', scans: [{ cid: XC, code: 'X', unit: 'piece', qty: 30, full: 100, from: 'ABCDEFGH' }] };
+    const retX = (gr, extra = {}) => ({ id: 'R3RET001', type: 'transfer', ret: true, reqNo: gr, docNo: 'RT1', fromWh: 'PRO', toWh: 'PACK', date: '2026-01-03', createdAt: 3, status: 'active', scans: [{ cid: XC, code: 'X', unit: 'piece', qty: 30, full: 30, onShelf: true, from: 'ABCDEFGH' }], ...extra });
+    const selfErr = (recs, id, old) => historyProblems(recs, id, old).filter((p) => p.self).length;
+    // N6 wrong GR
+    eq('N6: return of 30 under GR2 for an issue under GR1 → refused at save', selfErr([X, issX, retX('GR2')], 'R3RET001', [X, issX]), 1);
+    eq('N6 control: the same return under GR1 → fine', historyProblems([X, issX, retX('GR1')], 'R3RET001', [X, issX]), []);
+    eq('N6: a return without a GR cannot be saved', validate(retX('')).some((e) => /GR number of the issue/.test(e)), true);
+    eq('N6: without a GR nothing can come back', returnRoom([X, issX], XC, 'PACK', 'PRO', null, '').room, 0);
+    const oldRet = retX('', { id: 'R3RET000', docNo: 'RT0' });
+    eq('N6: an older return saved without a GR still counts → named return of the same 30 refused', selfErr([X, issX, oldRet, retX('GR1', { createdAt: 4 })], 'R3RET001', [X, issX, oldRet]), 1);
+    eq('N6: return scanned in kg against a unit in pieces → refused', scanIssues(retX('GR1', { scans: [{ ...retX('GR1').scans[0], unit: 'kg' }] }), currentStock([X, issX], { withUsed: true }), { rooms: { [XC]: 30 } }).map((x) => x.key), ['unit|' + XC]);
+    // N7 checked at its own date and time
+    eq('N7: a return dated before the receipt → refused', selfErr([X, issX, retX('GR1', { date: '2025-12-31' })], 'R3RET001', [X, issX]), 1);
+    const pa = { id: 'R3PA0001', type: 'putaway', toWh: 'PACK', loc: 'B0101', docNo: 'PA1', date: '2026-01-02', createdAt: 2, status: 'active', scans: [{ cid: XC, code: 'X', unit: 'piece', from: 'ABCDEFGH' }] };
+    const sh = { id: 'R3SH0001', type: 'shipment', fromWh: 'PACK', customer: 'C', docNo: 'SH1', date: '2026-01-04', createdAt: 4, status: 'active', scans: [{ cid: XC, code: 'X', unit: 'piece', qty: 100, full: 100, from: 'ABCDEFGH' }] };
+    eq('N7: note-only edit of the day-2 put-away (carton shipped on day 4) → fine', historyProblems([X, { ...pa, remark: 'note' }, sh], pa.id, [X, pa, sh]), []);
+    const tA = { ...sh, id: 'R3SHA001', docNo: 'SHA', date: '2026-01-02', createdAt: 9, scans: [{ ...sh.scans[0], qty: 70 }] }, tB = { ...tA, id: 'R3SHB001', docNo: 'SHB' };
+    const flagged = (recs) => [tA, tB].filter((r) => recheckRecord(r, recs).length).map((r) => r.id);
+    eq('N7: two shipments at the same moment, 70 + 70 of 100: exactly one is refused, in both input orders', [flagged([X, tA, tB]), flagged([X, tB, tA])], [['R3SHB001'], ['R3SHB001']]);
+    eq('N7: stock replay agrees with the check in both orders', [stockConflicts([X, tA, tB]).map((p) => p.rec.id), stockConflicts([X, tB, tA]).map((p) => p.rec.id)], [['R3SHB001'], ['R3SHB001']]);
+    // Old problems: compared by code, carton and size, not wording
+    const R3 = { ...X, id: 'ABCDEFGJ', lines: [{ ...X.lines[0], qty: 300 }] };
+    const old = { ...sh, id: 'R3SHL001', docNo: 'SHL', scans: [{ cid: 'ABCDEFGJ-1-1', code: 'X', unit: 'piece', qty: 110, full: 100 }] };
+    const withQ = (q, more = []) => ({ ...old, scans: [{ ...old.scans[0], qty: q }, ...more] });
+    eq('legacy unchanged: 10 over, note-only edit → allowed', historyProblems([R3, { ...old, remark: 'n' }], old.id, [R3, old]), []);
+    eq('legacy improved: 10 over → 5 over → allowed', historyProblems([R3, withQ(105)], old.id, [R3, old]), []);
+    eq('legacy worsened: 10 over → 20 over → refused', selfErr([R3, withQ(120)], old.id, [R3, old]), 1);
+    eq('legacy + a new problem with the same wording on another carton → refused', selfErr([R3, withQ(110, [{ cid: 'ABCDEFGJ-1-2', code: 'X', unit: 'piece', qty: 120, full: 100 }])], old.id, [R3, old]), 1);
+    // R5: the shelves-already-stocked check names the cartons, so swapping one carton for another changes it
+    eq('R5: shelf check lists carton IDs', shelvesAlreadyStocked(currentStock([X]), 'PACK', [{ location: 'A0101' }]), [{ loc: 'A0101', cartons: 1, cids: [XC] }]);
+
+    // ── Store: the same functions the screen calls (saveRecord + saveChecks, statusBlockers, voidRecord) ──
+    const sent = [];
+    __testBackend({ saveRecord: async (r) => { sent.push(['save', r.id, r.deleted ? 'deleted' : 'whole']); }, patchRecord: async (id, f) => { sent.push(['patch', id, Object.keys(f).filter((k) => k !== 'rev' && k !== 'updatedAtClient').sort()]); } });
+    const keep = store.records, keepSet = store.settings;
+    store.settings = structuredClone(DEFAULT_SETTINGS);
+    const load = (...recs) => { store.records = new Map(recs.map((r) => [r.id, structuredClone(r)])); sent.length = 0; };
+    const tryErr = (f) => { try { f(); return null; } catch (e) { return e.errors ? e.errors.join(' ') : String(e.message || e); } };
+    const chk = (c) => saveChecks(c);
+    // N8: pick 100, 30 scanned. B lowers the pick to 40, A (opened before) raises the scan to 80.
+    const sp = { ...sh, id: 'R3SHP001', docNo: 'SHP', pick: [{ code: 'X', qty: 100 }], scans: [{ ...sh.scans[0], qty: 30 }] };
+    load(X, sp);
+    const baseA = structuredClone(sp);
+    store.records.set(sp.id, { ...sp, pick: [{ code: 'X', qty: 40 }], rev: 2 });
+    const e8 = tryErr(() => saveRecord({ ...baseA, scans: [{ ...sp.scans[0], qty: 80 }] }, 'edited', { base: baseA, check: chk }));
+    eq('N8: merged record (80 scanned, 40 asked) → refused, nothing stored or sent', [/80 taken but 40 asked/.test(e8 || ''), store.records.get(sp.id).scans[0].qty, sent.length], [true, 30, 0]);
+    load(X, sp);
+    // B moves the shipment to PRINT while a PACK carton is scanned: B's own save is refused, so A's later edit
+    // can never be merged onto a record that no longer adds up.
+    const e8b = tryErr(() => saveRecord({ ...baseA, fromWh: 'PRINT' }, 'edited', { base: baseA, check: chk }));
+    eq('N8: B changes the warehouse under a scanned carton → refused, nothing sent', [/is in PACK, not PRINT/.test(e8b || ''), store.records.get(sp.id).fromWh, sent.length], [true, 'PACK', 0]);
+    load(X, sp);
+    store.records.set(sp.id, { ...sp, scans: [{ ...sp.scans[0], qty: 80 }], rev: 2 });
+    eq('N8: B scanned 80, A lowered the pick to 40 → refused', /80 taken but 40 asked/.test(tryErr(() => saveRecord({ ...baseA, pick: [{ code: 'X', qty: 40 }] }, 'edited', { base: baseA, check: chk })) || ''), true);
+    load(X, sp);
+    store.records.set(sp.id, { ...sp, pick: [{ code: 'X', qty: 40 }], rev: 2 });
+    const ok8 = tryErr(() => saveRecord({ ...baseA, remark: 'gate 3' }, 'edited', { base: baseA, check: chk }));
+    eq('N8 control: note-only edit on top of B\'s change → saved, only the note sent, B\'s pick kept', [ok8, sent, store.records.get(sp.id).pick[0].qty], [null, [['patch', sp.id, ['remark']]], 40]);
+    // N7 through the store: note-only edit of the day-2 put-away after the day-4 shipment
+    load(X, pa, sh);
+    eq('N7 (store): note-only edit of day 2 after the day-4 shipment → saved', tryErr(() => saveRecord({ ...pa, remark: 'n' }, 'edited', { base: structuredClone(pa), check: chk })), null);
+    load(X, issX);
+    eq('N6 (store): new return under GR2 → refused', /under this GR/.test(tryErr(() => saveRecord({ ...retX('GR2'), createdAt: undefined }, 'created', { check: chk })) || ''), true);
+    // N9: deleted on another phone (the record left the list) → the edit never creates it again
+    load(X, sp);
+    const base9 = structuredClone(sp);
+    store.records.delete(sp.id);
+    const e9 = tryErr(() => saveRecord({ ...base9, remark: 'late' }, 'edited', { base: base9, check: chk }));
+    eq('N9: edit of a record deleted elsewhere → refused, nothing sent, not back in the list', [/deleted or voided/.test(e9 || ''), sent.length, store.records.has(sp.id)], [true, 0, false]);
+    load(X, sp);
+    deleteRecord(sp.id); sent.length = 0;
+    eq('N9: edit after deleting it on this phone → refused, nothing sent', [!!tryErr(() => saveRecord({ ...base9, remark: 'late' }, 'edited', { base: base9 })), sent.length], [true, 0]);
+    eq('N9: "create" with the ID of a saved record → refused', (load(X, sp), !!tryErr(() => saveRecord({ ...sp }, 'created'))), true);
+    // N10: a count that only looked at the carton does not block voiding the partial issue
+    const cnt = { id: 'R3CNT001', type: 'putaway', count: true, toWh: 'PACK', loc: 'A0101', docNo: 'CT1', date: '2026-01-03', createdAt: 3, status: 'active', scans: [{ cid: XC, code: 'X', unit: 'piece', from: 'ABCDEFGH' }] };
+    load(X, issX, cnt);
+    eq('N10: void the issue with a later count on the shelf → allowed', statusBlockers(issX.id, 'void').map((r) => r.id), []);
+    load(X, issX, retX('GR1'));
+    eq('N10 control: a return under the issue still blocks voiding it', statusBlockers(issX.id, 'void').map((r) => r.id), ['R3RET001']);
+    eq('N10: the store itself refuses the void (not only the screen)', [!!tryErr(() => voidRecord(issX.id, 'test')), store.records.get(issX.id).status, sent.length], [true, 'active', 0]);
+    load(X, issX, cnt);
+    eq('N10: the receipt still cannot be voided under the count (its labels)', statusBlockers(X.id, 'void').map((r) => r.id).includes('R3CNT001'), true);
+    store.records = keep; store.settings = keepSet; __testBackend(null);
   }
 
   out.insertAdjacentHTML('afterbegin', `<h2 class="${failed ? 'fail' : 'pass'}">${failed ? `${failed} failed, ${passed} passed` : `All ${passed} tests passed`}</h2>`);

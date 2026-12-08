@@ -2,7 +2,7 @@
 
 import { html, useState, useRef } from '../../vendor/preact-htm.js';
 import { tr } from '../i18n.js';
-import { useStore, getRecord, findCarton, voidRecord, restoreRecord, deleteRecord, recordsUsingCartonsOf, statusProblems, markPrinted, toast, docNoTaken, confirmReceipt, clearReceipt } from '../store.js';
+import { useStore, getRecord, findCarton, voidRecord, restoreRecord, deleteRecord, recordsUsingCartonsOf, statusBlockers, markPrinted, toast, docNoTaken, confirmReceipt, clearReceipt } from '../store.js';
 import { Icon, Btn, Chip, PageHead, Confirm, Empty, Modal, Field, Input } from '../components.js';
 import { CountResult } from './record-form.js';
 import { typeName, totals, recordCartons, scanGroups, notation, unitLabel, fmtWO, packingRows, movementBlocks, warehouse, hasReceipt, receiptState, expectedCartonIds, pickProgress, supplierStickerRows, supplierEmail, currentStock, qtyText } from '../model.js';
@@ -96,12 +96,8 @@ function SupplierModal({ rec, cartons, device, whName, onClose }) {
   </${Modal}>`;
 }
 
-// Records that would break if this one were voided / restored: they use its cartons, or their quantities
-// would stop balancing (review #17, #19). Shown by document number.
-function blockers(id, status) {
-  const recs = [...recordsUsingCartonsOf(id), ...statusProblems(id, status).map((p) => p.rec)];
-  return [...new Map(recs.map((r) => [r.id, r])).values()];
-}
+// Records that would break if this one were voided / restored (review #17, #19, N10): see statusBlockers.
+const blockers = (id, status) => statusBlockers(id, status);
 
 export function RecordView({ id }) {
   const s = useStore();
@@ -195,8 +191,8 @@ export function RecordView({ id }) {
       ${!voided && html`<a class="btn secondary" href=${'#/r/' + rec.id + '/edit'}><${Icon} name="edit" /><span>${tr('Edit', 'Sửa')}</span></a>`}
       <a class="btn secondary" href=${'#/new/' + (rec.count ? 'count' : isOpen ? 'opening' : rec.issue ? 'issue' : rec.ret ? 'return' : rec.type) + '?copy=' + rec.id}><${Icon} name="copy" /><span>${tr('Copy as new', 'Sao chép thành mới')}</span></a>
       ${voided
-        ? html`<${Btn} icon="undo" onClick=${() => { const dep = blockers(rec.id, 'active'); if (dep.length) { toast(tr(`Cannot restore: ${dep.map((r) => r.docNo).join(', ')} used these cartons since. Void that first, or keep this one void.`, `Không khôi phục được: ${dep.map((r) => r.docNo).join(', ')} đã dùng các thùng này sau đó. Hủy phiếu đó trước, hoặc giữ phiếu này ở trạng thái hủy.`), 'bad', 8000); return; } restoreRecord(rec.id); }}>${tr('Restore', 'Khôi phục')}</${Btn}>`
-        : html`<${Btn} kind="danger-ghost" icon="ban" onClick=${() => { const dep = blockers(rec.id, 'void'); if (dep.length) { toast(tr(`Cannot void: ${dep.map((r) => r.docNo).join(', ')} scanned cartons from this record. Void those first.`, `Không hủy được: ${dep.map((r) => r.docNo).join(', ')} đã quét thùng của phiếu này. Hãy hủy các phiếu đó trước.`), 'bad', 8000); return; } setConfirm('void'); }}>${tr('Void', 'Hủy phiếu')}</${Btn}>`}
+        ? html`<${Btn} icon="undo" onClick=${() => { const dep = blockers(rec.id, 'active'); if (dep.length) { toast(tr(`Cannot restore: ${dep.map((r) => r.docNo).join(', ')} used these cartons since. Void that first, or keep this one void.`, `Không khôi phục được: ${dep.map((r) => r.docNo).join(', ')} đã dùng các thùng này sau đó. Hủy phiếu đó trước, hoặc giữ phiếu này ở trạng thái hủy.`), 'bad', 8000); return; } try { restoreRecord(rec.id); } catch (e) { toast(e.message || String(e), 'bad', 8000); } }}>${tr('Restore', 'Khôi phục')}</${Btn}>`
+        : html`<${Btn} kind="danger-ghost" icon="ban" onClick=${() => { const dep = blockers(rec.id, 'void'); if (dep.length) { toast(tr(`Cannot void: it is used by ${dep.map((r) => r.docNo).join(', ')}. Void ${dep.length === 1 ? 'that one' : 'those'} first.`, `Không hủy được: phiếu này được dùng bởi ${dep.map((r) => r.docNo).join(', ')}. Hãy hủy ${dep.length === 1 ? 'phiếu đó' : 'các phiếu đó'} trước.`), 'bad', 8000); return; } setConfirm('void'); }}>${tr('Void', 'Hủy phiếu')}</${Btn}>`}
       ${/* Delete only a voided record nothing depends on (review #17); everything else is voided, never erased. */ ''}
       ${voided && !recordsUsingCartonsOf(rec.id).length && html`<${Btn} kind="danger-ghost" icon="trash" onClick=${() => setConfirm('delete')}>${tr('Delete permanently', 'Xóa hẳn')}</${Btn}>`}
     </div>
@@ -213,7 +209,7 @@ export function RecordView({ id }) {
         <div><small>CBM</small><b>${fmtNum(t.cbm, 3)}</b><span>m³</span></div>` : html`
         <div><small>${tr('Lines', 'Số dòng')}</small><b>${t.lines + groups.length}</b><span>${tr('items', 'mã hàng')}</span></div>
         ${rec.type === 'handoff' ? html`<div><small>${tr('Received by', 'Người nhận')}</small><b class="text">${rec.receivedBy || '—'}</b><span>${[rec.deliveredBy ? tr('from ', 'từ ') + rec.deliveredBy : '', rec.noteNo].filter(Boolean).join(' · ')}</span></div>`
-          : rec.issue || rec.ret ? html`<div><small>${rec.issue ? tr('Request no. (GR)', 'Số phiếu yêu cầu (GR)') : tr('Return request no.', 'Số phiếu trả')}</small><b class="text">${rec.reqNo || '—'}</b><span>${[rec.requestedBy, rec.approvedBy && tr('approved: ', 'duyệt: ') + rec.approvedBy, rec.returnedBy].filter(Boolean).join(' · ')}</span></div>`
+          : rec.issue || rec.ret ? html`<div><small>${rec.issue ? tr('Request no. (GR)', 'Số phiếu yêu cầu (GR)') : tr('GR no. of the issue', 'Số GR của phiếu xuất')}</small><b class="text">${rec.reqNo || '—'}</b><span>${[rec.requestedBy, rec.approvedBy && tr('approved: ', 'duyệt: ') + rec.approvedBy, rec.returnedBy].filter(Boolean).join(' · ')}</span></div>`
           : html`<div><small>PO / PXK / PNK</small><b class="text">${rec.extRef || '—'}</b><span>${[rec.outNoteNo, rec.noteNo].filter(Boolean).join(' · ')}</span></div>`}`}
     </div>
 
@@ -272,6 +268,6 @@ export function RecordView({ id }) {
     ${confirm === 'supplier' && html`<${SupplierModal} rec=${rec} cartons=${cartons} device=${s.device} whName=${wh(rec.toWh)} onClose=${() => setConfirm(null)} />`}
     ${confirm === 'void' && html`<${Confirm} title=${tr('Void this record?', 'Hủy chứng từ này?')} danger withReason confirmLabel=${tr('Void record', 'Hủy chứng từ')}
       message=${tr('The record stays in the system marked VOID (nothing is deleted). Its carton labels will show as voided when scanned. You can restore it later.', 'Chứng từ vẫn được giữ lại và đánh dấu ĐÃ HỦY (không xóa). Nhãn thùng sẽ báo đã hủy khi quét. Có thể khôi phục sau.')}
-      onConfirm=${(reason) => { voidRecord(rec.id, reason); toast(tr('Record voided.', 'Đã hủy chứng từ.')); }} onClose=${() => setConfirm(null)} />`}
+      onConfirm=${(reason) => { try { voidRecord(rec.id, reason); toast(tr('Record voided.', 'Đã hủy chứng từ.')); } catch (e) { toast(e.message || String(e), 'bad', 8000); } }} onClose=${() => setConfirm(null)} />`}
   `;
 }
