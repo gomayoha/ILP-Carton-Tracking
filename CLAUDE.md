@@ -136,7 +136,8 @@ Waiting on Yohan
 - [x] In-app camera fixed (27 Nov 2026): `vendor/qr-scanner-worker.min.js` was cut off since the first commit, so the live camera never decoded on iPhone/Safari (Android Chrome used its built-in reader). Replaced with the complete qr-scanner 1.4.2 files; added "Scan with photo" backup (phone's own camera → read QR from the photo)
 - [x] Pushed v1.7.2; in-app camera works on the iPhone (Yohan, 30 Nov 2026)
 - [x] Pushed v1.9.2 (live 8 Dec 2026: sw.js v1.9.2 — FIFO pick list, supplier stickers, stock count, A0303 shelf labels)
-- [ ] Push v1.9.3 + v1.10.0 (label existing stock; raw materials to Production and back; China sticker size) — v1.9.3 in `main` since 8 Dec 2026; no Firestore rules / config change; Yohan only presses Push in GitHub Desktop
+- [x] Pushed v1.9.3 (label existing stock; on GitHub by 8 Dec 2026)
+- [ ] Push v1.10.0 (raw materials to Production and back; review fixes; China 100 × 110 mm sticker) — in `main` since 8 Dec 2026; no Firestore rules / config change; Yohan only presses Push in GitHub Desktop, before the 9 Dec 2026 2:00 PM meeting
 - [ ] Send the Vietnamese quick guide + presentation to the team
 - [x] Pushed v1.8.1 (checked live 30 Nov 2026: sw.js v1.8.1, all 8 warehouses, pick list buttons, no console errors)
 - [ ] Ask Ms Ly the 18 questions (`reference/review-1-dec/Questions for Ms Ly - warehouse process.pdf`), above all: where are CN / EX / HK, is PUR WH separate, pick list on paper or phone
