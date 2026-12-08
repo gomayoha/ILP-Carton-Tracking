@@ -61,6 +61,28 @@ const NAV = [
   { key: 'settings', icon: 'settings', en: 'Settings', vi: 'Cài đặt' },
 ];
 
+// Full-screen "No connection" lock (Yohan, 8 Dec 2026). Always in both languages: whoever holds the phone
+// must understand why the app stopped. It only covers the page; the work underneath is kept.
+function NoConnection({ online }) {
+  return html`<div class="lock-back" role="alertdialog" aria-modal="true" aria-labelledby="lock-h">
+    <div class="lock-card">
+      <${Icon} name="wifiOff" />
+      <h2 id="lock-h">No connection — this app needs Wi-Fi or mobile data</h2>
+      <p class="lock-vi"><b>Không có kết nối — ứng dụng cần Wi-Fi hoặc dữ liệu di động</b></p>
+      <p class="lock-now">${online ? 'Wi-Fi / data is on, but the server is not answering yet. · Wi-Fi / dữ liệu đã bật nhưng máy chủ chưa phản hồi.' : 'Wi-Fi and mobile data are off or have no signal. · Wi-Fi và dữ liệu di động đang tắt hoặc không có sóng.'}</p>
+      <div class="lock-why">
+        <p><b>Why?</b> All warehouses share one live stock list. Without a connection this phone can't see what the other phones just did, so working offline could ship or count the same carton twice.</p>
+        <p class="lock-vi"><b>Tại sao?</b> Tất cả các kho dùng chung một danh sách tồn kho trực tiếp. Khi mất kết nối, máy này không thấy các máy khác vừa làm gì, nên làm việc offline có thể xuất hoặc kiểm cùng một thùng hai lần.</p>
+      </div>
+      <ol>
+        <li>Turn on Wi-Fi or mobile data. · Bật Wi-Fi hoặc dữ liệu di động.</li>
+        <li>This screen closes by itself when the phone is back online. Your unsaved work is still here. · Màn hình này tự đóng khi có mạng lại. Dữ liệu đang nhập vẫn còn.</li>
+        <li>Network down for long? Use the paper slip / Excel and enter it in the app afterwards. · Mất mạng lâu? Dùng phiếu giấy / Excel và nhập vào ứng dụng sau.</li>
+      </ol>
+    </div>
+  </div>`;
+}
+
 function App() {
   const s = useStore();
   const route = useRoute();
@@ -87,6 +109,8 @@ function App() {
   const active = p0 === 'new' || p0 === 'r' ? 'records' : p0 === 'c' ? 'scan' : (p0 || '');
 
   return html`
+    ${s.locked && html`<${NoConnection} online=${s.sync.online} />`}
+    <div class="app-body" inert=${s.locked || undefined}>
     <a class="skip" href="#main">${tr('Skip to content', 'Bỏ qua đến nội dung')}</a>
     <header class="topbar">
       <a class="brand" href="#/" aria-label="Idea L Pack — Carton Tracking">
@@ -131,7 +155,7 @@ function App() {
       <div class="banner-actions"><button class="btn secondary small" onClick=${() => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(s.refused, null, 2)], { type: 'application/json' })); a.download = 'refused-changes.json'; a.click(); }}>${tr('Download a copy', 'Tải bản sao')}</button>
         <button class="btn ghost small" onClick=${() => { if (confirm(tr('Remove this list? Only after the office has the copy.', 'Xóa danh sách này? Chỉ khi văn phòng đã có bản sao.'))) dismissRefused(); }}>${tr('Checked, remove', 'Đã kiểm tra, xóa')}</button></div></div></div>`}
     ${s.mode === 'cloud' && s.sync.error && s.sync.error !== 'permission' && s.sync.error !== 'refused' && html`<div class="banner bad shell"><${Icon} name="alert" />${tr(`The server refused a change (${s.sync.error}). It is NOT in the shared database. Write down what you saved last and tell the office.`, `Máy chủ từ chối một thay đổi (${s.sync.error}). Thay đổi này CHƯA có trong cơ sở dữ liệu chung. Ghi lại thao tác vừa lưu và báo văn phòng.`)}</div>`}
-    ${s.mode === 'cloud' && s.ready !== false && !connected() && html`<div class="banner warn shell"><${Icon} name="wifiOff" /><div><b>${s.sync.online ? tr('Connecting to the server…', 'Đang kết nối máy chủ…') : tr('No connection', 'Không có kết nối')}</b> — ${tr('you can look up and scan, but saving needs Wi-Fi or mobile data. Nothing is lost: try again when the badge shows "Synced". If the network is down for long, use the paper slip / Excel and enter it afterwards.', 'bạn vẫn tra cứu và quét được, nhưng lưu cần Wi-Fi hoặc dữ liệu di động. Không mất dữ liệu: thử lại khi thấy "Đã đồng bộ". Nếu mất mạng lâu, dùng phiếu giấy / Excel và nhập lại sau.')}</div></div>`}
+    ${s.mode === 'cloud' && s.ready !== false && !s.locked && !connected() && html`<div class="banner warn shell"><${Icon} name="wifiOff" /><div><b>${s.sync.online ? tr('Connecting to the server…', 'Đang kết nối máy chủ…') : tr('No connection', 'Không có kết nối')}</b> — ${tr('this app needs Wi-Fi or mobile data. If the connection does not come back in a few seconds, the app stops until it does. Your unsaved work is kept.', 'ứng dụng cần Wi-Fi hoặc dữ liệu di động. Nếu vài giây nữa vẫn chưa có kết nối, ứng dụng sẽ dừng cho đến khi có mạng. Dữ liệu đang nhập vẫn được giữ.')}</div></div>`}
     ${s.mode === 'cloud' && s.sync.error === 'permission' && html`<div class="banner bad shell"><${Icon} name="alert" />${tr('The database refused access. Check the Firestore rules (see docs/SETUP.md) or sign in again.', 'Cơ sở dữ liệu từ chối truy cập. Kiểm tra Firestore rules (xem docs/SETUP.md) hoặc đăng nhập lại.')}</div>`}
     <main id="main" class="shell" tabindex="-1">${view}</main>
     <nav class="bottombar" aria-label=${tr('Main', 'Chính')}>
@@ -140,6 +164,7 @@ function App() {
     <footer class="app-foot shell">
       <span>© ${new Date().getFullYear()} Idea L Pack</span><span>${tr('Carton QR tracking', 'Theo dõi thùng bằng mã QR')}</span><span>INTERNAL USE</span>
     </footer>
+    </div>
     <${Toast} toast=${s.toast} />
   `;
 }

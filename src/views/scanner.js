@@ -33,6 +33,7 @@ export function Scanner({ onCode, compact }) {
   const [flash, setFlash] = useState(false);
 
   const handle = (text) => {
+    if (state.locked) return; // the "No connection" screen is up: nothing is scanned behind it
     const now = Date.now();
     if (text === last.current.text && now - last.current.at < 2500) return; // same label still in view
     last.current = { text, at: now };

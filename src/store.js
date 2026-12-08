@@ -85,6 +85,7 @@ export const state = {
   settings: structuredClone(DEFAULT_SETTINGS),
   device: loadDevice(),
   toast: null,
+  locked: false, // no connection for LOCK_DELAY ms → the whole app is covered (Yohan, 8 Dec 2026)
 };
 
 let backend = null;
@@ -96,6 +97,7 @@ const listeners = new Set();
 let scheduled = false;
 let version = 0;
 export function emit() {
+  lockCheck();
   version += 1;
   if (scheduled) return;
   scheduled = true;
@@ -319,6 +321,23 @@ export function connected() {
 }
 export const noConnectionText = () => tr('No connection: NOTHING was saved. Your work is kept on this phone. Connect to Wi-Fi or mobile data, wait for "Synced", then try again.', 'Không có kết nối: CHƯA lưu gì. Dữ liệu vẫn giữ trên máy. Kết nối Wi-Fi hoặc dữ liệu di động, chờ "Đã đồng bộ", rồi thử lại.');
 const needConnection = () => { if (!connected()) throw new SaveRefused([noConnectionText()]); };
+
+// No Wi-Fi / mobile data (or the server has not answered) → after a short wait the whole app is covered by
+// the "No connection" screen (Yohan, 8 Dec 2026: no connection = the app can't be used). The wait ignores
+// one-second Wi-Fi blips. The screen only covers the page: a half-filled form stays underneath and is there
+// again, unchanged, as soon as the connection is back. Practice / demo mode is never locked.
+let lockDelay = 5000, lockTimer = null;
+export function lockCheck() {
+  const off = state.mode === 'cloud' && state.ready && !connected();
+  if (!off) {
+    if (lockTimer) { clearTimeout(lockTimer); lockTimer = null; }
+    if (state.locked) { state.locked = false; emit(); }
+    return;
+  }
+  if (state.locked || lockTimer) return;
+  lockTimer = setTimeout(() => { lockTimer = null; if (state.mode === 'cloud' && state.ready && !connected() && !state.locked) { state.locked = true; emit(); } }, lockDelay);
+}
+export const __lockDelay = (ms) => { lockDelay = ms; }; // tests only
 
 export class SaveRefused extends Error { constructor(errors) { super(errors.join(' ')); this.errors = errors; } }
 export function saveRecord(rec, action = 'edited', { base, check } = {}) {

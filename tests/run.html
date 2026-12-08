@@ -18,7 +18,7 @@
   import { split, notation, packingRows, totals, movementBlocks, recordCartons, fmtWO, validate, handNotation, perCartonNotation, receiptState, hasReceipt, scanGroups, packingListLines, cartonPallet, excelDate, pickFromLines, pickProgress, currentStock, stockByLocation, rackOf, locLabel, cartonLedger, stockDataRows, STOCK_DATA_HEADER, textToLines, linesToTable, docNum, parseDims, docPO, pickSuggest, pickPlan, docSupplier, docNumber, qrInRows, STOCK_IN_HEADER, looseLines, closestCode, supplierStickerRows, supplierEmail, shelfCount, expandLocs, locParts, openingSort, openingChecks, recKind, moveCarton, shelvesAlreadyStocked, qtyText, mergeUnits, scanDecision, returnRoom, UNITS, dependants, checkScans, historyProblems, stockConflicts, recheckRecord, scanIssues } from '../src/model.js';
   import { incrementDocNo, norm, num } from '../src/util.js';
   import { parseScan, cartonPayload, locationPayload } from '../src/qr.js';
-  import { DEFAULT_SETTINGS, state as store, saveRecord, saveChecks, statusBlockers, voidRecord, deleteRecord, conflicts, __testBackend } from '../src/store.js';
+  import { DEFAULT_SETTINGS, state as store, saveRecord, saveChecks, statusBlockers, voidRecord, deleteRecord, conflicts, __testBackend, lockCheck, __lockDelay } from '../src/store.js';
   import { sampleRecords } from '../src/sample.js';
 
   const out = document.getElementById('out');
@@ -559,6 +559,31 @@
     load(X, issX, cnt);
     eq('N10: the receipt still cannot be voided under the count (its labels)', statusBlockers(X.id, 'void').map((r) => r.id).includes('R3CNT001'), true);
     store.records = keep; store.settings = keepSet; store.sync = keepSync; store.mode = keepMode; __testBackend(null);
+  }
+
+  // No connection = the app is covered by the "No connection" screen after a short wait (Yohan, 8 Dec 2026)
+  {
+    const keepSync = store.sync, keepMode = store.mode, keepReady = store.ready;
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    __lockDelay(40);
+    store.mode = 'cloud'; store.ready = true;
+    const set = (online, synced) => { store.sync = { ...store.sync, online, synced }; lockCheck(); };
+    set(true, true);
+    eq('Lock: connected → not locked', store.locked, false);
+    set(false, false);
+    const right = store.locked; await wait(80);
+    eq('Lock: Wi-Fi lost → not locked at once (blips ignored), locked after the wait', [right, store.locked], [false, true]);
+    set(true, false);
+    eq('Lock: Wi-Fi back but the server has not answered → still locked', store.locked, true);
+    set(true, true);
+    eq('Lock: server answers → unlocked at once', store.locked, false);
+    set(false, false); await wait(10); set(true, true); await wait(80);
+    eq('Lock: a short blip (back before the wait ends) → never locked', store.locked, false);
+    store.mode = 'local'; set(false, false); await wait(80);
+    eq('Lock: practice / demo mode is never locked', store.locked, false);
+    store.mode = 'cloud'; set(false, false); await wait(80); store.mode = 'local'; lockCheck();
+    eq('Lock: switching to practice mode lifts it', store.locked, false);
+    __lockDelay(5000); store.sync = keepSync; store.mode = keepMode; store.ready = keepReady; lockCheck();
   }
 
   {

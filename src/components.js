@@ -2,7 +2,7 @@
 
 import { html, useState, useEffect, useRef } from '../vendor/preact-htm.js';
 import { tr } from './i18n.js';
-import { searchItems } from './store.js';
+import { searchItems, state } from './store.js';
 
 // ── Icons (stroke icons, 24×24 grid) ────────────────────────────────────────
 const P = {
@@ -98,7 +98,7 @@ export function Empty({ icon = 'inbox', title, children }) {
 
 export function Modal({ title, onClose, children, footer, wide }) {
   useEffect(() => {
-    const k = (e) => { if (e.key === 'Escape') onClose(); };
+    const k = (e) => { if (e.key === 'Escape' && !state.locked) onClose(); };
     window.addEventListener('keydown', k);
     return () => window.removeEventListener('keydown', k);
   }, []);
