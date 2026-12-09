@@ -31,4 +31,4 @@ export const REQUIRE_LOGIN = true; // ChatGPT round 6 (9 Dec 2026): every person
 //    used when labels are printed from a test copy (e.g. localhost).
 export const APP_URL = 'https://gomayoha.github.io/ILP-Carton-Tracking/';
 
-export const APP_VERSION = '1.13.0'; // keep the same as VERSION in sw.js
+export const APP_VERSION = '1.14.0'; // keep the same as VERSION in sw.js

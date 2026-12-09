@@ -12,7 +12,9 @@ const val = (x) => x === null ? { nullValue: null } : typeof x === 'boolean' ? {
   : typeof x === 'number' ? (Number.isInteger(x) ? { integerValue: String(x) } : { doubleValue: x })
   : Array.isArray(x) ? { arrayValue: { values: x.map(val) } } : { mapValue: { fields: fields(x) } };
 const fields = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, val(v)]));
-const set = (path, obj) => ({ update: { name: `${DB}/${path}`, fields: fields(obj) } });
+// Each write keeps its plain content (not sent), so the test knows what the server last accepted.
+const set = (path, obj) => Object.defineProperty({ update: { name: `${DB}/${path}`, fields: fields(obj) } }, '_plain', { value: { path, obj } });
+const last = new Map(); // record id → the record as the server last accepted it
 const del = (path) => ({ delete: `${DB}/${path}` });
 const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
 const token = (email) => {
@@ -24,6 +26,7 @@ const token = (email) => {
 async function commit(who, ...writes) {
   const t = token(who);
   const r = await fetch(`${URL_}:commit`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(t ? { Authorization: `Bearer ${t}` } : {}) }, body: JSON.stringify({ writes }) });
+  if (r.status === 200) for (const w of writes) if (w._plain && w._plain.path.startsWith('records/')) last.set(w._plain.path.slice(8), w._plain.obj);
   return r.status;
 }
 async function read(path) {
@@ -39,7 +42,15 @@ async function expect(name, got, want) {
 
 const OP = 'op@test.example', OTHER = 'print@test.example', SUP = 'sup@test.example', ADMIN = 'admin@test.example';
 const rec = (id, extra) => ({ id, status: 'active', lines: [], scans: [], history: [], rev: 1, ...extra });
-const posted = (id, whMap, key, by = OP, extra = {}) => ({ post: whMap, seqs: Object.fromEntries(Object.entries(whMap).map(([w, n]) => [w, [n]])), postKey: key, postBy: by, ...extra });
+// What the app sends with every posting (round 8, N27): a new record has one history line by the person; a change
+// keeps the receipt, print counts and creation time, moves the revision by one and adds one history line.
+const audit = (id, by) => {
+  const p = last.get(id);
+  if (!p) return { history: [{ at: 1, action: 'created', by }], rev: 1 };
+  const keep = Object.fromEntries(['receipt', 'receivedBy', 'printed', 'lastPrintedAt', 'createdAt'].filter((k) => k in p).map((k) => [k, p[k]]));
+  return { ...keep, history: [...(p.history || []), { at: (p.history || []).length + 1, action: 'edited', by }], rev: (p.rev || 1) + 1 };
+};
+const posted = (id, whMap, key, by = OP, extra = {}) => ({ post: whMap, seqs: Object.fromEntries(Object.entries(whMap).map(([w, n]) => [w, [n]])), postKey: key, postBy: by, ...audit(id, by), ...extra });
 const head = (wh, seq, last) => set(`heads/${wh}`, { seq, last, at: 1 });
 const op = (key, id, post, by = OP) => set(`ops/${key}`, { id, post, sig: '1', by, at: 1 });
 const ship70 = (id, n, key, by = OP) => set(`records/${id}`, rec(id, { type: 'shipment', fromWh: 'PACK', toWh: '', scans: [{ cid: 'ABCD1234-1-1', code: 'X', qty: 70 }], ...posted(id, { PACK: n }, key, by) }));
@@ -81,14 +92,15 @@ await expect('PACK counter after the race', h && h.fields.seq.integerValue, '2')
 // Deletes and small updates
 await expect('N21 delete a record', await commit(OP, del('records/SHIP0010')), 403);
 await expect('N21 overwrite as a "deleted" marker (posted)', await commit(OP, set('records/SHIP0010', rec('SHIP0010', { type: 'shipment', fromWh: 'PACK', toWh: '', deleted: true, ...posted('SHIP0010', { PACK: 3 }, 'key-del-0001'), seqs: { PACK: [2, 3] } })), head('PACK', 3, 'SHIP0010'), op('key-del-0001', 'SHIP0010', { PACK: 3 })), 403);
-const base = rec('ABCD1234', { type: 'inbound', fromWh: '', toWh: 'PACK', lines: [{ ln: 1, code: 'X', qty: 100, ppc: 100 }], ...posted('ABCD1234', { PACK: 1 }, 'key-receipt-01') });
-await expect('receipt confirmed (receipt + receivedBy + one history line, rev +1)', await commit(OP, set('records/ABCD1234', { ...base, rev: 2, receipt: { by: 'A', ids: ['ABCD1234-1-1'] }, receivedBy: 'A', history: [{ action: 'received' }] })), 200);
-await expect('receipt update that also changes the lines (stock) → refused', await commit(OP, set('records/ABCD1234', { ...base, rev: 3, receipt: { by: 'A', ids: [] }, receivedBy: 'A', history: [{ action: 'received' }, { action: 'x' }], lines: [{ ln: 1, code: 'X', qty: 300, ppc: 150 }] })), 403);
-await expect('receipt by an operator of another warehouse → refused', await commit(OTHER, set('records/ABCD1234', { ...base, rev: 3, receipt: null, receivedBy: 'A', history: [{ action: 'received' }, { action: 'receipt-cleared' }] })), 403);
-await expect('print count (+1, rev +1)', await commit(OP, set('records/ABCD1234', { ...base, rev: 3, receipt: { by: 'A', ids: ['ABCD1234-1-1'] }, receivedBy: 'A', history: [{ action: 'received' }], printed: { labels: 1 }, lastPrintedAt: 5 })), 200);
+const base = last.get('ABCD1234');
+const h1 = [...base.history, { action: 'received' }];
+await expect('receipt confirmed (receipt + receivedBy + one history line, rev +1)', await commit(OP, set('records/ABCD1234', { ...base, rev: 2, receipt: { by: 'A', ids: ['ABCD1234-1-1'] }, receivedBy: 'A', history: h1 })), 200);
+await expect('receipt update that also changes the lines (stock) → refused', await commit(OP, set('records/ABCD1234', { ...base, rev: 3, receipt: { by: 'A', ids: [] }, receivedBy: 'A', history: [...h1, { action: 'x' }], lines: [{ ln: 1, code: 'X', qty: 300, ppc: 150 }] })), 403);
+await expect('receipt by an operator of another warehouse → refused', await commit(OTHER, set('records/ABCD1234', { ...base, rev: 3, receipt: null, receivedBy: 'A', history: [...h1, { action: 'receipt-cleared' }] })), 403);
+await expect('print count (+1, rev +1)', await commit(OP, set('records/ABCD1234', { ...base, rev: 3, receipt: { by: 'A', ids: ['ABCD1234-1-1'] }, receivedBy: 'A', history: h1, printed: { labels: 1 }, lastPrintedAt: 5 })), 200);
 
 // N22: a stock edit must move the counter of EVERY warehouse it touches (old and new)
-const rcPosted = { ...base, rev: 4, receipt: { by: 'A', ids: ['ABCD1234-1-1'] }, receivedBy: 'A', history: [{ action: 'received' }], printed: { labels: 1 }, lastPrintedAt: 5 };
+const rcPosted = { ...base, rev: 4, receipt: { by: 'A', ids: ['ABCD1234-1-1'] }, receivedBy: 'A', history: h1, printed: { labels: 1 }, lastPrintedAt: 5 };
 await expect('receipt moved PACK → PRINT, only PACK counter moved', await commit(SUP, set('records/ABCD1234', { ...rcPosted, toWh: 'PRINT', post: { PACK: 3 }, seqs: { PACK: [1, 3] }, postKey: 'key-edit-0001', postBy: SUP }), head('PACK', 3, 'ABCD1234'), op('key-edit-0001', 'ABCD1234', { PACK: 3 }, SUP)), 403);
 
 // Master data and settings
@@ -127,6 +139,36 @@ await expect('R7 N16: operator raises the saved pick 20 → 80 → refused', awa
 await expect('R7 N16: operator removes the saved pick → refused', await commit(OP, pickShip(null, n7 + 1, [n7, n7 + 1], 'r7-key-pick-003'), head('PACK', n7 + 1, 'R7PICK01'), op('r7-key-pick-003', 'R7PICK01', { PACK: n7 + 1 })), 403);
 await expect('R7 N16 control: operator note edit, pick unchanged → accepted', await commit(OP, pickShip(20, n7 + 1, [n7, n7 + 1], 'r7-key-pick-004', OP, { remark: 'ok' }), head('PACK', n7 + 1, 'R7PICK01'), op('r7-key-pick-004', 'R7PICK01', { PACK: n7 + 1 })), 200);
 await expect('R7 N16 control: supervisor raises it → accepted', await commit(SUP, pickShip(80, n7 + 2, [n7, n7 + 1, n7 + 2], 'r7-key-pick-005', SUP), head('PACK', n7 + 2, 'R7PICK01'), op('r7-key-pick-005', 'R7PICK01', { PACK: n7 + 2 }, SUP)), 200);
+
+// ── Round 8 (N27): a full posted change cannot rewrite the audit fields, each one tested on its own ──
+{
+  const full = async (name, change, who = OP) => {
+    const n = (await seqOf('PACK')) + 1, key = 'r8-key-' + Math.random().toString(36).slice(2, 10);
+    const good = { ...last.get('R7EXTR01'), ...posted('R7EXTR01', { PACK: n }, key, who), seqs: { PACK: [...((last.get('R7EXTR01').seqs || {}).PACK || []), n] }, note: 'r8' };
+    return expect(name, await commit(who, set('records/R7EXTR01', change(good)), head('PACK', n, 'R7EXTR01'), op(key, 'R7EXTR01', { PACK: n }, who)), name.includes('control') ? 200 : 403);
+  };
+  const before = last.get('R7EXTR01');
+  await expect('R8 setup: print count +1 on R7EXTR01', await commit(OP, set('records/R7EXTR01', { ...before, rev: before.rev + 1, printed: { labels: 1 }, lastPrintedAt: 9 })), 200);
+  await full('R8 N27: posted change that resets the print count → refused', (g) => ({ ...g, printed: {} }));
+  await full('R8 N27: posted change that raises the print count → refused', (g) => ({ ...g, printed: { labels: 900 } }));
+  await full('R8 N27: posted change that sets lastPrintedAt → refused', (g) => ({ ...g, lastPrintedAt: 1 }));
+  await full('R8 N27: posted change that adds a receipt → refused', (g) => ({ ...g, receipt: { by: 'X', ids: [] } }));
+  await full('R8 N27: posted change that empties the history → refused', (g) => ({ ...g, history: [] }));
+  await full('R8 N27: posted change that adds no history line → refused', (g) => ({ ...g, history: last.get('R7EXTR01').history }));
+  await full('R8 N27: posted change that rewrites an old history line → refused', (g) => ({ ...g, history: [{ at: 1, action: 'created', by: SUP }, ...g.history.slice(1)] }));
+  await full('R8 N27: posted change whose new history line names someone else → refused', (g) => ({ ...g, history: [...g.history.slice(0, -1), { ...g.history.slice(-1)[0], by: SUP }] }));
+  await full('R8 N27: posted change that adds two history lines → refused', (g) => ({ ...g, history: [...g.history, { at: 99, action: 'x', by: OP }] }));
+  await full('R8 N27: posted change with the revision not +1 → refused', (g) => ({ ...g, rev: g.rev + 5 }));
+  await full('R8 N27: posted change that changes the creation time → refused', (g) => ({ ...g, createdAt: 12345 }));
+  await full('R8 N27: all of them together → refused', (g) => ({ ...g, printed: { labels: 900 }, history: [], rev: 1, receipt: null, createdAt: 1 }));
+  await full('R8 N27 control: a valid note edit (receipt / prints / history kept, one line added) → accepted', (g) => g);
+  const nc = (await seqOf('PACK')) + 1;
+  const mk = (id, extra) => set(`records/${id}`, rec(id, { type: 'inbound', toWh: 'PACK', ...posted(id, { PACK: nc }, 'r8-key-new-' + id), ...extra }));
+  await expect('R8 N27: new record that starts with a print count → refused', await commit(OP, mk('R8NEWP01', { printed: { labels: 5 } }), head('PACK', nc, 'R8NEWP01'), op('r8-key-new-R8NEWP01', 'R8NEWP01', { PACK: nc })), 403);
+  await expect('R8 N27: new record that starts with a receipt → refused', await commit(OP, mk('R8NEWR01', { receipt: { by: 'X', ids: [] } }), head('PACK', nc, 'R8NEWR01'), op('r8-key-new-R8NEWR01', 'R8NEWR01', { PACK: nc })), 403);
+  await expect('R8 N27: new record with a made-up history → refused', await commit(OP, mk('R8NEWH01', { history: [{ at: 1, action: 'created', by: SUP }, { at: 2, action: 'edited', by: OP }] }), head('PACK', nc, 'R8NEWH01'), op('r8-key-new-R8NEWH01', 'R8NEWH01', { PACK: nc })), 403);
+  await expect('R8 N27 control: a new record as the app sends it → accepted', await commit(OP, mk('R8NEWOK1', {}), head('PACK', nc, 'R8NEWOK1'), op('r8-key-new-R8NEWOK1', 'R8NEWOK1', { PACK: nc })), 200);
+}
 
 // Known limit (documented): rules cannot add up quantities. A hand-made request from a VALID account that
 // moves the counter correctly is accepted even if the carton is already empty. The app never sends it (it

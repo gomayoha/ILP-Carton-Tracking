@@ -56,7 +56,7 @@ export function CartonResult({ cid, compact }) {
       ? html`<${Chip} kind="info" icon="swap">${tr('Given to Production', 'Đã giao sản xuất')}${now.used.req ? ' · ' + now.used.req : ''}</${Chip}>`
       : loc?.notInStock
       ? html`<${Chip} kind="warn" icon="alert">${tr('Not in stock yet (not received)', 'Chưa có trong kho (chưa nhận)')}</${Chip}>`
-      : html`<${Chip} kind="good" icon="check">${tr('In', 'Tại')} ${wh(loc?.wh)}${loc?.loc ? ' · ' + loc.loc : ''}${loc?.opened ? ' · ' + tr('opened', 'đã mở') : ''}</${Chip}>`;
+      : html`<${Chip} kind="good" icon="check" cls="wrap">${tr('In', 'Tại')} ${wh(loc?.wh)}${loc?.loc ? ' · ' + loc.loc : ''}${loc?.opened ? ' · ' + tr('opened', 'đã mở') : ''}</${Chip}>`;
 
   return html`<div class=${'card result ' + (voided ? 'void' : '')}>
     <div class="result-head">
@@ -76,6 +76,7 @@ export function CartonResult({ cid, compact }) {
       ${rec.type === 'shipment' && html`<div><dt>${tr('Customer', 'Khách hàng')}</dt><dd>${rec.customer}</dd></div>`}
       ${rec.type === 'inbound' && html`<div><dt>${tr('Supplier', 'Nhà cung cấp')}</dt><dd>${rec.supplier}</dd></div>`}
       ${c.pallet && html`<div><dt>Pallet</dt><dd>${c.pallet}</dd></div>`}
+      ${rec.type === 'shipment' && (c.from || []).length > 0 && html`<div><dt>${tr('Packed from', 'Đóng từ')}</dt><dd>${c.from.map((f) => html`<a class="link mono" href=${'#/c/' + f.cid}>${f.cid}</a> (${fmtNum(f.qty)}) `)}</dd></div>`}
       ${now && !now.used ? html`<div><dt>${tr('Location now', 'Vị trí hiện tại')}</dt><dd>${now.loc || html`<span class="muted">${tr('no shelf yet: put it away', 'chưa có kệ: hãy xếp kệ')}</span>`}</dd></div>`
         : c.location && html`<div><dt>${tr('Location', 'Vị trí')}</dt><dd>${c.location}</dd></div>`}
       ${c.entity && html`<div><dt>${tr('Entity', 'Công ty')}</dt><dd>${c.entity}</dd></div>`}

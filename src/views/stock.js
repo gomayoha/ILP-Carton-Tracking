@@ -13,7 +13,9 @@ import { printLocationLabels } from '../print.js';
 export function StockPage() {
   const s = useStore();
   const whs = s.settings.warehouses || [];
-  const [wh, setWh] = useState(() => { try { return localStorage.getItem('ilp.stock.wh') || s.device.homeWh || s.settings.defaults?.shipment?.fromWh || whs[0]?.code || ''; } catch { return whs[0]?.code || ''; } });
+  // No choice saved and no home warehouse: open the warehouse that holds the most cartons, not an empty one (round 8).
+  const fullest = () => { const by = {}; for (const c of currentStock([...s.records.values()])) by[c.wh] = (by[c.wh] || 0) + 1; return Object.entries(by).sort((a, b) => b[1] - a[1])[0]?.[0] || ''; };
+  const [wh, setWh] = useState(() => { try { return localStorage.getItem('ilp.stock.wh') || s.device.homeWh || fullest() || s.settings.defaults?.shipment?.fromWh || whs[0]?.code || ''; } catch { return whs[0]?.code || ''; } });
   const [q, setQ] = useState('');
   const [locs, setLocs] = useState('');
   const [withShipped, setWithShipped] = useState(true);

@@ -5,7 +5,7 @@ import { tr } from '../i18n.js';
 import { useStore, getRecord, findCarton, voidRecord, restoreRecord, recordsUsingCartonsOf, statusBlockers, markPrinted, toast, docNoTaken, confirmReceipt, clearReceipt, newOpKey } from '../store.js';
 import { Icon, Btn, Chip, PageHead, Confirm, Empty, Modal, Field, Input } from '../components.js';
 import { CountResult, editDraft } from './record-form.js';
-import { typeName, totals, recordCartons, scanGroups, notation, unitLabel, fmtWO, packingRows, movementBlocks, warehouse, hasReceipt, receiptState, expectedCartonIds, pickProgress, supplierStickerRows, supplierEmail, currentStock, qtyText, movementExceptions } from '../model.js';
+import { typeName, totals, recordCartons, scanGroups, notation, unitLabel, fmtWO, packingRows, movementBlocks, warehouse, hasReceipt, receiptState, expectedCartonIds, pickProgress, supplierStickerRows, supplierEmail, currentStock, qtyText, movementExceptions, repackProblems } from '../model.js';
 import { fmtDate, fmtDateTime, fmtNum, fmtDec, num, toTSV, copyText, go } from '../util.js';
 import { printChangedLabels, printLabels, printSlip, printPackingList, printPickList, pickListData, labelHTML, printSupplierPack } from '../print.js';
 import { parseScan } from '../qr.js';
@@ -62,7 +62,13 @@ function ReceiptModal({ rec, onClose }) {
     // (ChatGPT round 6, N25); a refusal or no answer leaves everything as it was, ready to confirm again.
     setBusy(true); busyRef.current = true;
     store_(idsRef.current);
-    try { await confirmReceipt(rec.id, { by, ids: [...idsRef.current], note, markedAll: bulk, key: keyRef.current }); } catch (e) { setBusy(false); busyRef.current = false; toast(e.message || String(e), 'bad', 10000); return; }
+    try { await confirmReceipt(rec.id, { by, ids: [...idsRef.current], note, markedAll: bulk, key: keyRef.current }); }
+    catch (e) {
+      // The server holds (or is still sending) a DIFFERENT count under this key (ChatGPT round 8, N25): the scans stay,
+      // and the next confirm is a separate recount with its own key.
+      if (e.recount) { keyRef.current = newOpKey(); store_(idsRef.current); }
+      setBusy(false); busyRef.current = false; toast(e.message || String(e), 'bad', 12000); return;
+    }
     setBusy(false); busyRef.current = false;
     try { localStorage.removeItem(keep); } catch {}
     toast(missing ? tr(`Receipt confirmed — ${missing} carton(s) not counted.`, `Đã xác nhận — còn ${missing} thùng chưa đếm.`) : tr('Receipt confirmed.', 'Đã xác nhận nhận hàng.'), missing ? 'warn' : 'ok');
@@ -221,6 +227,8 @@ export function RecordView({ id }) {
     ${(rec.pick || []).length > 0 && (() => { const pp = pickProgress(rec); return html`<div class=${'banner ' + (pp.complete ? 'info' : 'warn')}><${Icon} name=${pp.complete ? 'check' : 'alert'} /><div>
       <b>${tr('Pick list', 'Danh sách lấy hàng')}${rec.pickFile ? ' · ' + rec.pickFile : ''}:</b> ${pp.cartons > 0 ? `${pp.gotCartons} / ${pp.cartons} ${tr('cartons', 'thùng')} · ` : `${pp.gotCartons} ${tr('cartons', 'thùng')} · `}${fmtNum(pp.gotQty)} / ${fmtNum(pp.qty)} ${tr('pcs', 'cái')} —
       ${pp.complete ? tr('complete.', 'đã đủ.') : [...pp.rows.filter((r) => r.status !== 'done').map((r) => `${r.code}: ${fmtNum(r.gotQty)} / ${fmtNum(r.qty)}`), ...pp.extra.map((r) => `${r.code}: ${tr('not on the list', 'không có trong DS')}`)].join(' · ')}</div></div>`; })()}
+    ${isShip && !voided && repackProblems(rec).length > 0 && html`<div class="banner bad"><${Icon} name="alert" /><div><b>${tr('Repacked goods without source cartons: NOT counted in stock or in the stock rows.', 'Hàng đóng lại không có thùng nguồn: KHÔNG được tính vào tồn kho và dòng stock.')}</b>
+      <ul>${repackProblems(rec).map((e) => html`<li>${e}</li>`)}</ul>${tr('Edit this shipment: scan the cartons the goods came from and tick "Repack" on them.', 'Sửa lô xuất này: quét các thùng đã lấy hàng ra và đánh dấu "Đóng lại".')}</div></div>`}
     ${(() => {
       // Scans the stock did not count as recorded (ChatGPT round 6, N23): the same list as the "Not counted"
       // sheet of the stock rows Excel and the red banner. Nothing here goes into the stock report.
@@ -262,6 +270,10 @@ export function RecordView({ id }) {
         <thead><tr><th>${tr('Item code', 'Mã hàng')}</th><th>${tr('Customer ref', 'Mã KH')}</th><th>${tr('Description', 'Tên hàng')}</th><th class="r">${tr('Cartons', 'Thùng')}</th><th class="r">${tr('Per carton', 'SL/thùng')}</th><th class="r">${tr('Total', 'Tổng')}</th></tr></thead>
         <tbody>${groups.map((g) => html`<tr><td class="mono">${g.code}</td><td>${g.ref}</td><td>${g.desc}</td><td class="r">${g.cartons}</td><td class="r">${fmtNum(g.qtyPer)}</td><td class="r b">${fmtNum(g.qty)}</td></tr>`)}</tbody>
       </table></div></div>`}
+
+    ${isShip && (rec.scans || []).some((x) => x.repack) && html`<div class="card"><div class="block-title"><h3>${tr('Repacked from', 'Đóng lại từ')}</h3><span>${tr('each new carton and the scanned cartons its pieces came from (taken out of stock once, there)', 'mỗi thùng mới và các thùng đã quét lấy hàng (chỉ trừ tồn kho một lần, ở đó)')}</span></div>
+      <div class="table-wrap"><table class="data"><thead><tr><th>${tr('New carton', 'Thùng mới')}</th><th>${tr('Item', 'Mã hàng')}</th><th class="r">${tr('Qty', 'SL')}</th><th>${tr('From (scanned carton: qty)', 'Từ (thùng đã quét: SL)')}</th></tr></thead>
+      <tbody>${cartons.map((c) => html`<tr><td>${c.n}/${c.of} <small class="mono muted">${c.id}</small></td><td class="mono">${c.code}</td><td class="r">${fmtNum(c.qty)}</td><td>${(c.from || []).length ? c.from.map((f) => html`<a class="link mono" href=${'#/c/' + f.cid}>${f.cid}</a>: ${fmtNum(f.qty)} `) : html`<span class="bad-text">${tr('none', 'không có')}</span>`}</td></tr>`)}</tbody></table></div></div>`}
 
     ${cartons.length > 0 && html`<div class="card">
       <div class="block-title"><h3>${tr('Carton labels', 'Nhãn thùng')}</h3>

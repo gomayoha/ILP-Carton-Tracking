@@ -4,7 +4,7 @@ import { html, useState, useEffect, useRef } from '../../vendor/preact-htm.js';
 import { tr } from '../i18n.js';
 import { useStore, getRecord, newRecord, saveRecord, saveChecks, docNoTaken, nextDocNo, findCarton, cartonLocation, toast, state, PRACTICE, newOpKey, opResult, savedMatches, unsavedText, disputed as disputedCarton } from '../store.js';
 import { Icon, Btn, Field, Input, NumInput, Select, ItemPicker, WhSelect, PageHead, Modal, Chip } from '../components.js';
-import { UNITS, FSC, perCartonNotation, handNotation, split, notation, totals, validate, typeName, scanGroups, unitLabel, recordCartons, pickFromLines, pickProgress, pickSuggest, currentStock, locLabel, closestCode, shelfCount, qtyText, openingSort, openingChecks, shelvesAlreadyStocked, OPENING_SUPPLIER, scanDecision, returnRoom, historyProblems, pickPlan } from '../model.js';
+import { UNITS, FSC, perCartonNotation, handNotation, split, notation, totals, validate, typeName, scanGroups, repackBalance, unitLabel, recordCartons, pickFromLines, pickProgress, pickSuggest, currentStock, locLabel, closestCode, shelfCount, qtyText, openingSort, openingChecks, shelvesAlreadyStocked, OPENING_SUPPLIER, scanDecision, returnRoom, historyProblems, pickPlan } from '../model.js';
 import { num, round, fmtNum, fmtDec, newId, today, clean, go, normLoc } from '../util.js';
 import { parseScan } from '../qr.js';
 import { Scanner, feedback } from './scanner.js';
@@ -63,7 +63,7 @@ function LineCard({ line, idx, type, onChange, onRemove, onDuplicate, showMore }
       <${Field} label=${tr('Description', 'Tên hàng')} cls="span2"><${Input} value=${line.desc} onInput=${(v) => set({ desc: v })} /></${Field}>
       ${(isShip || isIn) && html`<${Field} label="Customer PO"><${Input} value=${line.po} onInput=${(v) => set({ po: v })} /></${Field}>`}
       ${type === 'handoff' && html`<${Field} label=${tr('Requested qty', 'SL yêu cầu')}><${NumInput} value=${line.reqQty} onInput=${(v) => set({ reqQty: v })} /></${Field}>`}
-      <${Field} label=${type === 'handoff' ? tr('Actual qty', 'SL thực nhận') : isShip ? tr('Order qty', 'SL đặt hàng') : tr('Quantity', 'Số lượng')} required>
+      <${Field} label=${type === 'handoff' ? tr('Actual qty', 'SL thực nhận') : isShip ? tr('Pieces repacked', 'SL đóng lại') : tr('Quantity', 'Số lượng')} required>
         <${NumInput} value=${line.qty} onInput=${(v) => set({ qty: v, ...(line.oneLabel ? { ppc: v } : {}) })} />
       </${Field}>
       <${Field} label=${tr('Pcs per carton', 'SL / thùng')} hint=${line.oneLabel ? tr('1 sticker for the whole line', '1 nhãn cho cả dòng') : !num(line.ppc) ? tr('Needed: one sticker per carton', 'Bắt buộc: mỗi thùng một nhãn') : ''}>
@@ -235,9 +235,12 @@ export function CountResult({ res, live }) {
 function ScannedList({ rec, setRec }) {
   const groups = scanGroups(rec);
   const [open, setOpen] = useState(false);
-  if (!groups.length) return null;
+  if (!(rec.scans || []).length) return null;
   const remove = (cid) => setRec((r) => ({ ...r, scans: r.scans.filter((s) => s.cid !== cid) }));
   const take = (cid, v) => setRec((r) => ({ ...r, scans: r.scans.map((s) => (s.cid === cid ? { ...s, qty: Math.max(0, Math.min(num(v), num(s.full) || num(s.qty))) } : s)) }));
+  // Repack (shipments, ChatGPT round 8, N29): the pieces taken from this carton go into new shipping cartons.
+  const setRepack = (cid, on) => setRec((r) => ({ ...r, scans: r.scans.map((s) => (s.cid === cid ? (on ? { ...s, repack: true } : (({ repack, ...x }) => x)(s)) : s)) }));
+  const repacking = rec.type === 'shipment' && ((rec.lines || []).length > 0 || (rec.scans || []).some((x) => x.repack));
   const raw = rec.issue ? 'issue' : rec.ret ? 'return' : '';
   const isShip = rec.type === 'shipment' || !!raw;
   return html`<div class="card scanned">
@@ -248,15 +251,15 @@ function ScannedList({ rec, setRec }) {
     </table></div>
     <button class="link small" onClick=${() => setOpen(!open)}>${open ? tr('Hide cartons', 'Ẩn danh sách thùng') : isShip ? tr('Show cartons (remove a wrong scan, or take only part of a carton)', 'Xem thùng (xóa thùng quét nhầm, hoặc chỉ lấy một phần thùng)') : tr('Show carton IDs (remove a wrong scan)', 'Xem mã thùng (xóa thùng quét nhầm)')}</button>
     ${open && !isShip && html`<div class="cid-list">${rec.scans.map((s) => html`<span class="chip info">${s.cid}<button aria-label=${tr('Remove', 'Xóa')} onClick=${() => remove(s.cid)}><${Icon} name="x" /></button></span>`)}</div>`}
-    ${(open || raw) && isShip && html`<div class="table-wrap"><table class="data take">
+    ${(open || raw || repacking) && isShip && html`<div class="table-wrap"><table class="data take">
       <thead><tr><th>${tr('Carton', 'Thùng')}</th><th>${tr('Item', 'Mã hàng')}</th><th class="r">${raw === 'return' ? tr('Can come back', 'Tối đa trả về') : tr('In the carton', 'Trong thùng')}</th><th class="r">${raw === 'issue' ? tr('To Production', 'Đưa sản xuất') : raw === 'return' ? tr('Coming back', 'Trả về') : tr('Taken', 'Lấy ra')}</th><th></th></tr></thead>
-      <tbody>${rec.scans.map((s) => html`<tr><td class="mono small">${s.cid}</td><td class="mono">${s.code}</td><td class="r">${fmtNum(num(s.full) || num(s.qty))}</td>
+      <tbody>${rec.scans.map((s) => html`<tr><td class="mono small">${s.cid}${repacking ? html`<br /><label class="repack-tick"><input type="checkbox" checked=${!!s.repack} onChange=${(e) => setRepack(s.cid, e.target.checked)} /> ${tr('Repack', 'Đóng lại')}</label>` : ''}</td><td class="mono">${s.code}</td><td class="r">${fmtNum(num(s.full) || num(s.qty))}</td>
         <td class="r"><input class="input num take-in" type="number" min="0" value=${s.qty} onInput=${(e) => take(s.cid, e.target.value)} aria-label=${tr('Pieces taken', 'Số lượng lấy ra')} />
           ${raw === 'return' ? html`<small class="muted"> · ${s.onShelf ? tr('added back to the unit on its shelf', 'cộng lại vào đơn vị trên kệ') : tr('left in it, new sticker shows this', 'còn lại, in lại nhãn với số này')}</small>`
             : num(s.full) && num(s.qty) < num(s.full) ? html`<small class="muted"> · ${raw === 'issue' ? tr('rest stays on the shelf', 'phần còn lại ở trên kệ') : tr('opened, stays in stock', 'mở thùng, còn lại trong kho')}: ${fmtNum(num(s.full) - num(s.qty))}</small>` : ''}</td>
         <td><button class="icon-btn" aria-label=${tr('Remove', 'Xóa')} onClick=${() => remove(s.cid)}><${Icon} name="x" /></button></td></tr>`)}</tbody></table></div>`}
     ${rec.type === 'shipment' && html`<div class="scan-po">
-      <p class="muted small">${tr('These cartons ship as they are and keep their production labels — no new labels are printed. Enter the customer PO for each item:', 'Các thùng này được xuất nguyên và giữ nhãn sản xuất — không in nhãn mới. Nhập PO của khách cho từng mã hàng:')}</p>
+      <p class="muted small">${tr('Cartons not marked "Repack" ship as they are and keep their production labels — no new labels are printed. Enter the customer PO for each item:', 'Các thùng không đánh dấu "Đóng lại" được xuất nguyên và giữ nhãn sản xuất — không in nhãn mới. Nhập PO của khách cho từng mã hàng:')}</p>
       <div class="dims-list">${[...new Set(groups.map((g) => g.code))].map((code) => html`<label class="po-row"><span class="mono">${code}</span><${Input} value=${(rec.scanPo || {})[code] || ''} onInput=${(v) => setRec((r) => ({ ...r, scanPo: { ...(r.scanPo || {}), [code]: v } }))} placeholder="Customer PO" /></label>`)}</div>
     </div>`}
   </div>`;
@@ -466,7 +469,7 @@ export function RecordForm({ type: typeProp, editId, copyFrom }) {
     if (isCount) r.count = true;
     if (isOpening) Object.assign(r, { opening: true, supplier: OPENING_SUPPLIER });
     if (raw) Object.assign(r, rawStart(raw));
-    r.lines = typeProp === 'transfer' || raw || realType === 'inbound' || typeProp === 'putaway' ? [] : [blankLine(1)];
+    r.lines = typeProp === 'handoff' ? [blankLine(1)] : []; // shipments: repacking only on request (round 8)
     r.nextLn = r.lines.length ? 2 : 1;
     return r;
   });
@@ -529,6 +532,8 @@ export function RecordForm({ type: typeProp, editId, copyFrom }) {
   const taken = docNoTaken(type, rec.docNo, rec.id);
   const t = totals(rec);
   const labels = recordCartons(rec).length;
+  const pp = type === 'shipment' && (rec.pick || []).length ? pickProgress(rec) : null;
+  const rb = repackBalance(rec);
   const printedBefore = editing && editing.printed && editing.printed.labels;
 
   const [busy, setBusy] = useState(false);
@@ -584,7 +589,7 @@ export function RecordForm({ type: typeProp, editId, copyFrom }) {
     if (isCount) r.count = true;
     if (isOpening) Object.assign(r, { opening: true, supplier: OPENING_SUPPLIER });
     if (raw) Object.assign(r, rawStart(raw));
-    r.lines = type === 'transfer' || type === 'inbound' || type === 'putaway' ? [] : [blankLine(1)];
+    r.lines = type === 'handoff' ? [blankLine(1)] : [];
     r.nextLn = r.lines.length ? 2 : 1;
     setRec(r); setRestored(false);
   };
@@ -644,29 +649,45 @@ export function RecordForm({ type: typeProp, editId, copyFrom }) {
           <${Field} label=${tr('Delivery note no. (PXK, sending side)', 'Số phiếu xuất kho (PXK, bên giao)')}><${Input} value=${rec.outNoteNo} onInput=${(v) => set({ outNoteNo: v })} placeholder="pxk0006343" /></${Field}>
           <${Field} label=${tr('Receipt note no. (PNK, receiving side)', 'Số phiếu nhập kho (PNK, bên nhận)')}><${Input} value=${rec.noteNo} onInput=${(v) => set({ noteNo: v })} placeholder="pnk0002874" /></${Field}>`}
         ${type === 'shipment' && html`
-          <${Field} label=${tr('Customer', 'Khách hàng')} required><${Input} value=${rec.customer} onInput=${(v) => set({ customer: v })} placeholder="Company name" /></${Field}>
+          <${Field} label=${tr('Customer', 'Khách hàng')} required><${Input} value=${rec.customer} onInput=${(v) => set({ customer: v })} placeholder="Company name" /></${Field}>`}
+        ${type !== 'shipment' && html`<${Field} label=${tr('Note', 'Ghi chú')} cls="span2"><${Input} value=${rec.note} onInput=${(v) => set({ note: v })} /></${Field}>`}
+      </div>
+      ${/* Optional shipping details folded away, so the scan comes first on a phone (ChatGPT round 8). */ ''}
+      ${type === 'shipment' && html`<details class="more-fields" open=${!!(rec.shipTo || rec.contact || rec.salesperson || rec.noteNo || rec.note) || undefined}>
+        <summary>${tr('+ More shipping details (optional): ship to, PXK, shipping mark, date, origin, note', '+ Thông tin xuất hàng khác (tùy chọn): giao đến, PXK, ký hiệu, ngày, xuất xứ, ghi chú')}</summary>
+        <div class="form-grid">
           <${Field} label=${tr('Ship to', 'Giao đến')}><${Input} value=${rec.shipTo} onInput=${(v) => set({ shipTo: v })} /></${Field}>
           <${Field} label=${tr('Contact', 'Liên hệ')}><${Input} value=${rec.contact} onInput=${(v) => set({ contact: v })} /></${Field}>
           <${Field} label=${tr('Salesperson', 'Nhân viên kinh doanh')}><${Input} value=${rec.salesperson} onInput=${(v) => set({ salesperson: v })} /></${Field}>
           <${Field} label=${tr('Delivery note no. (PXK)', 'Số phiếu xuất kho (PXK)')}><${Input} value=${rec.noteNo} onInput=${(v) => set({ noteNo: v })} placeholder="pxk0006343" /></${Field}>
           <${Field} label=${tr('Shipping mark', 'Ký hiệu hàng')}><${Input} value=${rec.shippingMark} onInput=${(v) => set({ shippingMark: v })} /></${Field}>
           <${Field} label=${tr('Shipping date (on label)', 'Ngày xuất (trên nhãn)')}><${Input} type="date" value=${rec.shipDate || ''} onInput=${(v) => set({ shipDate: v })} /></${Field}>
-          <${Field} label=${tr('Country of origin', 'Xuất xứ')}><${Input} value=${rec.origin} onInput=${(v) => set({ origin: v, originAuto: false })} /></${Field}>`}
-        <${Field} label=${tr('Note', 'Ghi chú')} cls="span2"><${Input} value=${rec.note} onInput=${(v) => set({ note: v })} /></${Field}>
-      </div>
+          <${Field} label=${tr('Country of origin', 'Xuất xứ')}><${Input} value=${rec.origin} onInput=${(v) => set({ origin: v, originAuto: false })} /></${Field}>
+          <${Field} label=${tr('Note', 'Ghi chú')} cls="span2"><${Input} value=${rec.note} onInput=${(v) => set({ note: v })} /></${Field}>
+        </div></details>`}
     </div>
 
     ${type === 'inbound' && html`<${ImportPackingList} rec=${rec} setRec=${setRec} />`}
     ${isOpening && rec.lines.length > 0 && html`<${OpeningPanel} rec=${rec} setRec=${setRec} />`}
-    ${type === 'shipment' && html`<${PickList} rec=${rec} setRec=${setRec} />`}
     ${type !== 'handoff' && type !== 'inbound' && html`<div class="scan-cta">
       <${Btn} kind="primary" icon="scan" onClick=${() => setScanOpen(true)}>${tr('Scan cartons', 'Quét thùng')}</${Btn}>
       <span class="muted">${type === 'putaway' ? tr('Scan the shelf label first, then each carton on that shelf.', 'Quét nhãn kệ trước, rồi từng thùng trên kệ đó.') : raw === 'issue' ? tr('Scan every roll, bag, pack or carton going to Production.', 'Quét từng cuộn, bao, gói hoặc thùng đưa cho sản xuất.') : raw === 'return' ? tr('Scan every unit coming back from Production.', 'Quét từng đơn vị trả về từ sản xuất.') : type === 'transfer' ? tr('Fastest way: scan every carton that is moving.', 'Cách nhanh nhất: quét từng thùng được chuyển.') : tr('Scan the production cartons being shipped — they keep their original labels and QR.', 'Quét các thùng sản xuất được xuất đi — giữ nguyên nhãn và QR ban đầu.')}</span>
     </div>`}
+    ${pp && html`<div class="pick-sum" aria-label=${tr('Pick list progress', 'Tiến độ lấy hàng')}>
+      <div><b>${fmtNum(pp.qty)}</b><small>${tr('approved (pick list)', 'được duyệt (pick list)')}</small></div>
+      <div><b>${fmtNum(pp.gotQty)}</b><small>${tr('scanned', 'đã quét')}</small></div>
+      <div><b>${fmtNum(Math.max(0, pp.qty - pp.gotQty))}</b><small>${tr('still to pick', 'còn phải lấy')}</small></div>
+    </div>`}
+    ${type === 'shipment' && html`<${PickList} rec=${rec} setRec=${setRec} />`}
     ${isCount && html`<${CountPanel} rec=${rec} />`}
     <${ScannedList} rec=${rec} setRec=${setRec} />
 
-    ${type !== 'putaway' && !raw && html`<div class="block-title lines-title"><h3>${isOpening ? tr('Stock on the shelves', 'Hàng trên kệ') : type === 'inbound' ? tr('Items on the packing list', 'Hàng trên packing list') : type === 'transfer' ? tr('Unlabelled goods', 'Hàng chưa có nhãn') : type === 'shipment' ? tr('Repacked into new cartons (new labels)', 'Đóng lại vào thùng mới (nhãn mới)') : tr('Items', 'Mã hàng')}</h3>
+    ${type === 'shipment' && !rec.lines.length && html`<div class="repack-offer">
+      <${Btn} small icon="plus" onClick=${addLine}>${tr('Repack goods into new cartons…', 'Đóng hàng vào thùng mới…')}</${Btn}>
+      <small class="muted">${tr('Only when goods are taken out of scanned cartons and packed into new shipping cartons (new labels). Tick "Repack" on those scanned cartons.', 'Chỉ khi lấy hàng từ các thùng đã quét và đóng vào thùng xuất mới (nhãn mới). Đánh dấu "Đóng lại" trên các thùng đã quét đó.')}</small>
+    </div>`}
+    ${type === 'shipment' && rb.length > 0 && html`<ul class="repack-sum">${rb.map((b) => html`<li class=${b.packed > 0 && Math.abs(b.packed - b.taken) < 1e-9 ? 'ok' : 'no'}><b class="mono">${b.code || '—'}</b>: ${tr(`${fmtNum(b.taken)} taken from cartons marked Repack · ${fmtNum(b.packed)} in new cartons`, `${fmtNum(b.taken)} lấy từ thùng đánh dấu Đóng lại · ${fmtNum(b.packed)} trong thùng mới`)} ${b.packed > 0 && Math.abs(b.packed - b.taken) < 1e-9 ? '✓' : tr('— must be the same (tick "Repack" on the cartons the goods came from)', '— phải bằng nhau (đánh dấu "Đóng lại" trên các thùng đã lấy hàng)')}</li>`)}</ul>`}
+    ${(type !== 'putaway' && !raw && (type !== 'shipment' || rec.lines.length > 0)) && html`<div class="block-title lines-title"><h3>${isOpening ? tr('Stock on the shelves', 'Hàng trên kệ') : type === 'inbound' ? tr('Items on the packing list', 'Hàng trên packing list') : type === 'transfer' ? tr('Unlabelled goods', 'Hàng chưa có nhãn') : type === 'shipment' ? tr('Repacked into new cartons (new labels)', 'Đóng lại vào thùng mới (nhãn mới)') : tr('Items', 'Mã hàng')}</h3>
       <span>${rec.lines.length} ${tr(rec.lines.length === 1 ? 'line' : 'lines', 'dòng')}</span></div>
     <div class="lines">
       ${rec.lines.map((l, i) => html`<${LineCard} key=${l.ln} line=${l} idx=${i} type=${type} onChange=${(nl) => setLine(i, nl)} onRemove=${() => removeLine(i)} onDuplicate=${() => dupLine(i)} />`)}

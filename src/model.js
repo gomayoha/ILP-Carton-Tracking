@@ -142,14 +142,62 @@ export function recordCartons(rec) {
   // Shipments and supplier receipts number cartons across the whole packing list (1…N; for shipments
   // repacked cartons first, then the scanned production cartons); production slips per line.
   const across = rec.type === 'shipment' || rec.type === 'inbound';
-  const scannedCount = rec.type === 'shipment' ? (rec.scans || []).length : 0;
+  // Source cartons emptied into new shipping cartons (repack) are not on the packing list (ChatGPT round 8, N29).
+  const scannedCount = rec.type === 'shipment' ? (rec.scans || []).filter((s) => !s.repack).length : 0;
   out.forEach((c, i) => {
     if (across) { c.n = i + 1; c.of = out.length + scannedCount; }
     else { c.n = c.lineN; c.of = c.lineOf; }
     c.docNo = rec.docNo; c.date = rec.date; c.type = rec.type;
     c.extraRef = across ? c.po : fmtWO(c.wo);
   });
+  // Each new shipping carton names the source cartons its pieces came from (ChatGPT round 8, N29).
+  if (rec.type === 'shipment' && out.length) {
+    const queue = new Map();
+    for (const x of rec.scans || []) {
+      if (!x.repack) continue;
+      const k = x.code + '|' + (x.unit || 'piece');
+      if (!queue.has(k)) queue.set(k, []);
+      queue.get(k).push({ cid: x.cid, left: scanQty(x) });
+    }
+    for (const c of out) {
+      const q = queue.get(c.code + '|' + c.unit) || [];
+      let need = num(c.qty);
+      c.from = [];
+      while (need > 1e-9 && q.length) {
+        const take = Math.min(need, q[0].left);
+        c.from.push({ cid: q[0].cid, qty: round(take, 3) });
+        need = round(need - take, 3); q[0].left = round(q[0].left - take, 3);
+        if (q[0].left <= 1e-9) q.shift();
+      }
+    }
+  }
   return out;
+}
+
+// ── Repacking on a shipment (ChatGPT round 8, N29) ──────────────────────────
+// A shipment may repack goods into new shipping cartons (its lines, with new labels). Every piece in them must come
+// from a carton scanned in the same shipment and marked "repack": that scan is what leaves stock, once; the new
+// cartons are only what the customer receives. Per item and unit, the new cartons hold exactly what was taken
+// from the repack sources. Cartons not marked repack ship as they are, with their own label.
+const scanQty = (x) => (x.qty === undefined || x.qty === null || x.qty === '' ? num(x.full) : num(x.qty));
+export function repackBalance(rec) {
+  const by = new Map();
+  const at = (code, unit) => { const k = clean(code).toUpperCase() + '|' + (unit || 'piece'); if (!by.has(k)) by.set(k, { code: clean(code).toUpperCase(), unit: unit || 'piece', packed: 0, taken: 0 }); return by.get(k); };
+  if (rec.type !== 'shipment') return [];
+  for (const l of rec.lines || []) if (clean(l.code) || num(l.qty)) { const b = at(l.code, l.unit); b.packed = round(b.packed + num(l.qty), 3); }
+  for (const x of rec.scans || []) if (x.repack) { const b = at(x.code, x.unit); b.taken = round(b.taken + scanQty(x), 3); }
+  return [...by.values()];
+}
+export function repackProblems(rec) {
+  const errs = [];
+  const fq = (v) => fmtNum(v, v % 1 ? 3 : 0);
+  for (const b of repackBalance(rec)) {
+    const u = unitLabel(b.unit);
+    if (b.packed > 0 && !(b.taken > 0)) errs.push(tr(`Repacked ${b.code}: ${fq(b.packed)} ${u} in new cartons, but no scanned carton is marked "Repack". Scan the cartons the goods were taken from and tick "Repack" on them (every piece must come from a scanned carton).`, `Đóng lại ${b.code}: ${fq(b.packed)} ${u} trong thùng mới, nhưng chưa có thùng nào được đánh dấu "Đóng lại". Quét các thùng đã lấy hàng ra và đánh dấu "Đóng lại" (mỗi sản phẩm phải lấy từ một thùng đã quét).`));
+    else if (b.taken > 0 && !(b.packed > 0)) errs.push(tr(`${b.code}: ${fq(b.taken)} ${u} taken from cartons marked "Repack", but no new cartons entered. Add the new cartons, or untick "Repack" if the cartons ship as they are.`, `${b.code}: ${fq(b.taken)} ${u} lấy từ thùng đánh dấu "Đóng lại", nhưng chưa nhập thùng mới. Thêm thùng mới, hoặc bỏ đánh dấu "Đóng lại" nếu xuất nguyên thùng.`));
+    else if (Math.abs(b.packed - b.taken) > 1e-9) errs.push(tr(`Repacked ${b.code}: the new cartons hold ${fq(b.packed)} ${u}, but ${fq(b.taken)} ${u} was taken from the cartons marked "Repack". They must be the same.`, `Đóng lại ${b.code}: thùng mới có ${fq(b.packed)} ${u}, nhưng lấy ra ${fq(b.taken)} ${u} từ các thùng đánh dấu "Đóng lại". Hai số phải bằng nhau.`));
+  }
+  return errs;
 }
 
 // Pallet of carton `seq` on a line. Supplier packing lists give "Pallet No" as "13" or a range "1-12"
@@ -178,9 +226,11 @@ export function scanWeights(s) {
   return part < 1 ? { ...s, nw: s.nw ? round(num(s.nw) * part, 2) : s.nw, gw: s.gw ? round(num(s.gw) * part, 2) : s.gw } : s;
 }
 
-export function scanGroups(rec) {
+// `all`: also the source cartons emptied into new cartons (repack); without it, only the cartons that ship as they are.
+export function scanGroups(rec, { all = false } = {}) {
   const groups = new Map();
   for (const s0 of rec.scans || []) {
+    if (s0.repack && !all && rec.type === 'shipment') continue;
     const s = scanWeights(s0);
     const k = [s.code, s.qty, s.nw || '', s.gw || '', s.l || '', s.w || '', s.h || ''].join('|');
     if (!groups.has(k)) {
@@ -257,6 +307,7 @@ export function totals(rec) {
   }
   for (const s0 of rec.scans || []) {
     if (rec.type === 'handoff') continue;
+    if (rec.type === 'shipment' && s0.repack) continue; // its pieces are in the new cartons (lines)
     const s = scanWeights(s0);
     qty += num(s.qty); cartons += 1; units.add(s.unit || 'piece'); addU(s.unit || 'piece', s.qty);
     nw += num(s.nw); gw += num(s.gw); cbm += (num(s.l) * num(s.w) * num(s.h)) / 1e6;
@@ -357,7 +408,9 @@ function groupsForLine(line) {
 // Everything that moved, as { code, ref, desc, unit, qty, cartons, wo } groups.
 function movedGroups(rec, { perLine = false } = {}) {
   const out = [];
-  for (const line of rec.lines || []) {
+  // A shipment's stock leaves through its scans only: repacked lines are made from scanned source cartons, so they
+  // are never a second movement (ChatGPT round 8, N29).
+  for (const line of rec.type === 'shipment' ? [] : rec.lines || []) {
     if (perLine) {
       const { count } = split(line.qty, line.ppc);
       if (num(line.qty) > 0) out.push({ ...line, qty: num(line.qty), cartons: count || '' });
@@ -365,7 +418,7 @@ function movedGroups(rec, { perLine = false } = {}) {
       for (const g of groupsForLine(line)) out.push({ ...line, qty: g.qty, cartons: g.cartons });
     }
   }
-  for (const g of scanGroups(rec)) out.push({ code: g.code, ref: g.ref, desc: g.desc, unit: g.unit, qty: g.qty, cartons: g.cartons });
+  for (const g of scanGroups(rec, { all: true })) out.push({ code: g.code, ref: g.ref, desc: g.desc, unit: g.unit, qty: g.qty, cartons: g.cartons });
   return out;
 }
 
@@ -474,6 +527,7 @@ export function validate(rec, { docNoTaken, count, whCodes } = {}) {
       else if (split(l.qty, l.ppc).count < 1) errors.push(tr(`Line ${n}: the quantity is too small to make a sticker.`, `Dòng ${n}: số lượng quá nhỏ để in nhãn.`));
     }
   });
+  errors.push(...repackProblems(rec));
   return errors;
 }
 

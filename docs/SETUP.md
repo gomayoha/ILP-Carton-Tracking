@@ -86,12 +86,12 @@ This is the same way your Production Review site is published.
 Ask Claude Code for the change, then commit and push in GitHub Desktop. Every device updates itself the next time the app is opened.
 Claude Code should bump `VERSION` in `sw.js` on every release so phones fetch the new files.
 
-### Releasing v1.13.0 (server posting + personal accounts): rules and app go out together
+### Releasing v1.14.0 (server posting + personal accounts): rules and app go out together
 
-v1.13.0 makes the server accept stock changes one at a time per warehouse, refuses permanent deletion (void stays), and needs every person signed in with their own account. It needs the new `firestore.rules`. Old app versions cannot save under the new rules, and the new app cannot save under the old rules. So do it in this order, when nobody is saving:
+v1.14.0 (v1.13.0 + round 8: traceable repacking, safer receipt retries, the history / receipt / print fields of a record protected on every edit) makes the server accept stock changes one at a time per warehouse, refuses permanent deletion (void stays), and needs every person signed in with their own account. It needs the new `firestore.rules`. Old app versions cannot save under the new rules, and the new app cannot save under the old rules. So do it in this order, when nobody is saving:
 
 1. **Before**: make the accounts and the first admin (Step 4, points 1–5). Without a `staff` entry nobody can read or save after step 3.
-2. In GitHub Desktop, press **Push** (v1.13.0 goes to GitHub Pages; give it 1–2 minutes).
+2. In GitHub Desktop, press **Push** (v1.14.0 goes to GitHub Pages; give it 1–2 minutes).
 3. Straight after, in Firebase → Firestore Database → **Rules**: delete everything, paste the whole new `firestore.rules`, click **Publish**. (There is nothing to swap any more: sign-in is built in.)
 4. **Seal the old records (admin, once).** Sign in as the admin → **Settings → Old records (before v1.12.0) → List the old records on the server**. These are the records saved before posting existed (no posting numbers). Check them against the Excel stock report and note any wrong one. Then tick the box and press **Seal the old records**. Until this is done, **nothing can be saved** (the server refuses, voids included), because a phone could not tell whether it is missing one of them. Right after sealing, before the warehouses start, void the wrong old records you noted (the seal keeps them listed; voided ones simply count for nothing). After sealing, every phone fetches any old record it lacks before it saves.
 5. On each phone, close and reopen the app (it shows "A new version is ready" once; reopen again if needed), sign in with that person's account, and make one test save, e.g. a stock count of an empty test shelf. Check it shows "Synced".

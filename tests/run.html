@@ -15,11 +15,11 @@
 <p>Open this page from the local server (e.g. http://127.0.0.1:8765/tests/run.html). Every line should be green.</p>
 <div id="out"></div>
 <script type="module">
-  import { lockedChanges, movementExceptions, split, notation, packingRows, totals, movementBlocks, recordCartons, fmtWO, validate, handNotation, perCartonNotation, receiptState, hasReceipt, scanGroups, packingListLines, cartonPallet, excelDate, pickFromLines, pickProgress, currentStock, stockByLocation, rackOf, locLabel, cartonLedger, stockDataRows, STOCK_DATA_HEADER, textToLines, linesToTable, docNum, parseDims, docPO, pickSuggest, pickPlan, docSupplier, docNumber, qrInRows, STOCK_IN_HEADER, looseLines, closestCode, supplierStickerRows, supplierEmail, shelfCount, expandLocs, locParts, openingSort, openingChecks, recKind, moveCarton, shelvesAlreadyStocked, qtyText, mergeUnits, scanDecision, returnRoom, UNITS, dependants, checkScans, historyProblems, stockConflicts, recheckRecord, scanIssues } from '../src/model.js';
+  import { lockedChanges, movementExceptions, split, notation, packingRows, totals, movementBlocks, recordCartons, fmtWO, validate, handNotation, perCartonNotation, receiptState, hasReceipt, scanGroups, packingListLines, cartonPallet, excelDate, pickFromLines, pickProgress, currentStock, stockByLocation, rackOf, locLabel, cartonLedger, stockDataRows, STOCK_DATA_HEADER, textToLines, linesToTable, docNum, parseDims, docPO, pickSuggest, pickPlan, docSupplier, docNumber, qrInRows, STOCK_IN_HEADER, looseLines, closestCode, supplierStickerRows, supplierEmail, shelfCount, expandLocs, locParts, openingSort, openingChecks, recKind, moveCarton, shelvesAlreadyStocked, qtyText, mergeUnits, scanDecision, returnRoom, UNITS, dependants, checkScans, historyProblems, stockConflicts, recheckRecord, scanIssues, repackBalance, repackProblems } from '../src/model.js';
   import { incrementDocNo, norm, num } from '../src/util.js';
   import { parseScan, cartonPayload, locationPayload } from '../src/qr.js';
   import { DEFAULT_SETTINGS, state as store, saveRecord, saveChecks, statusBlockers, voidRecord, deleteRecord, conflicts, __testBackend, lockCheck, __lockDelay, __testReceive, postingTries, restoreRecord, confirmReceipt, clearReceipt, RECEIPT_WAIT, disputed } from '../src/store.js';
-  import { sampleRecords } from '../src/sample.js';
+  import { sampleRecords, historicalExamples, DEMO_FIRST } from '../src/sample.js';
 
   const out = document.getElementById('out');
   let failed = 0, passed = 0;
@@ -29,7 +29,8 @@
     out.insertAdjacentHTML('beforeend', `<div class="${ok ? 'pass' : 'fail'}">${ok ? '✓' : '✗'} ${name}${ok ? '' : `<pre>got:  ${JSON.stringify(got)}\nwant: ${JSON.stringify(want)}</pre>`}</div>`);
   };
 
-  const [slip, ship] = sampleRecords();
+  // The two real paper documents: format examples only (the demo is sampleRecords(), tested further down).
+  const [slip, ship] = historicalExamples();
 
   // Paper notation on slip 0001955: 34T(100) + 1T(40) = 3,440 pcs
   eq('split 3440 @ 100', split(3440, 100), { full: 34, partial: 40, count: 35 });
@@ -56,11 +57,22 @@
   const hb = movementBlocks(slip, DEFAULT_SETTINGS);
   eq('handoff → PRINT sheet row', hb[0].rows[0], ['ILPLOV02150003', '9010780009', '', 3440, 'piece', 'In', '2026-09-07', 'Nhận thành phẩm', 'WO10131', '']);
   eq('handoff PNK goes to column J', movementBlocks({ ...slip, noteNo: 'PNK0003012' }, DEFAULT_SETTINGS)[0].rows[0][9], 'PNK0003012');
-  const sb = movementBlocks(ship, DEFAULT_SETTINGS);
-  eq('shipment → In-out detail rows (full + partial)', sb[0].rows.slice(0, 2), [
-    ['IDE0004000', '9090070468', 'ILPDIM13033191', -8100, 9, 'out', '2026-09-11', 'Sample Customer Co., Ltd.', ''],
-    ['IDE0004000', '9090070468', 'ILPDIM13033191', -863, 1, 'out', '2026-09-11', 'Sample Customer Co., Ltd.', ''],
+  // Repacked lines leave stock through the source cartons they came from (ChatGPT round 8, N29): the paper packing
+  // list is the same, the stock rows are the sources, never the new cartons a second time.
+  const shipLinked = { ...ship, scans: [
+    { cid: 'SRCXA001-1-1', code: 'ILPDIM13033191', ref: '9090070468', unit: 'piece', qty: 8963, full: 9000, repack: true },
+    { cid: 'SRCXA001-2-1', code: 'ILPDIM13033192', ref: '9090070469', unit: 'piece', qty: 4046, full: 5000, repack: true } ] };
+  const sb = movementBlocks(shipLinked, DEFAULT_SETTINGS);
+  eq('shipment → In-out detail rows = the source cartons (repacked lines not counted twice)', sb[0].rows, [
+    ['IDE0004000', '9090070468', 'ILPDIM13033191', -8963, 1, 'out', '2026-09-11', 'Sample Customer Co., Ltd.', ''],
+    ['IDE0004000', '9090070469', 'ILPDIM13033192', -4046, 1, 'out', '2026-09-11', 'Sample Customer Co., Ltd.', ''],
   ]);
+  eq('R8 N29: packing list of the linked shipment = the paper one (sources not listed)', packingRows(shipLinked).map((r) => r.cartonNo), packingRows(ship).map((r) => r.cartonNo));
+  eq('R8 N29: totals of the linked shipment = 13,009 in 15 cartons (sources not added)', [totals(shipLinked).qty, totals(shipLinked).cartons, recordCartons(shipLinked)[14].of], [13009, 15, 15]);
+  eq('R8 N29: each new carton names its source carton', [recordCartons(shipLinked)[0].from, recordCartons(shipLinked)[9].from, recordCartons(shipLinked)[10].from], [[{ cid: 'SRCXA001-1-1', qty: 900 }], [{ cid: 'SRCXA001-1-1', qty: 863 }], [{ cid: 'SRCXA001-2-1', qty: 900 }]]);
+  eq('R8 N29: the historical shipment (repacked lines, no sources) is refused by the form rules', validate(ship).filter((e) => /Repack/.test(e)).length, 2);
+  eq('R8 N29: the linked shipment passes them', validate(shipLinked), []);
+  eq('R8 N29: unlinked repacked lines are not a stock movement', movementBlocks(ship, DEFAULT_SETTINGS)[0].rows, []);
   const transfer = { id: 'TESTTRF0', type: 'transfer', docNo: 'TF000001', date: '2026-09-08', fromWh: 'PRINT', toWh: 'PACK', extRef: 'POVN-2600101', outNoteNo: 'pxk0006343', noteNo: 'pnk0002874', lines: [],
     scans: [...Array(33)].map((_, i) => ({ cid: `S1955A0B-1-${i + 1}`, code: 'ILPLOV02150003', ref: '9010780009', desc: 'Printed box', qty: 100, unit: 'piece' })).concat([{ cid: 'S1955A0B-1-35', code: 'ILPLOV02150003', ref: '9010780009', desc: 'Printed box', qty: 34, unit: 'piece' }]) };
   const tb = movementBlocks(transfer, DEFAULT_SETTINGS);
@@ -997,6 +1009,86 @@
       store.staff = null;
       const li = learnedItems.find((x) => x.code === 'NEWCODE7') || {};
       eq('R7 N27: operator receipt teaches carton size only (no description / reference)', [li.ppc, 'desc' in li, 'ref' in li], [50, false, false]);
+    }
+
+    // ── ChatGPT round 8 (9 Dec 2026): its retest kit as permanent tests, each with a positive control ──
+    {
+      const XL8 = await import('../src/excel.js');
+      const rows8 = (all, w) => XL8.stockRows(all, DEFAULT_SETTINGS).filter((b) => b.wh.code === w).flatMap((b) => b.rows).reduce((n, r) => n + r[3], 0);
+      const stock8 = (all, w) => currentStock(all).filter((c) => c.wh === w).reduce((n, c) => n + c.qty, 0);
+      const line60 = { ln: 1, code: 'X', qty: 60, ppc: 30, unit: 'piece' };
+
+      // N29: repacked lines must come from scanned source cartons, deducted once
+      let sv = await start();
+      const e29 = await tryErrA(() => save({ ...ship('R8RPK001', A, 20), scans: [], lines: [line60] }));
+      eq('R8 N29: repacked line of 60 with no source carton → refused, nothing stored', [/no scanned carton is marked "Repack"/.test(e29 || ''), sv.docs.has('R8RPK001')], [true, false]);
+      const e29b = await tryErrA(() => save({ ...ship('R8RPK002', A, 60), scans: [{ cid: A, code: 'X', unit: 'piece', qty: 60, full: 100, repack: true }], lines: [{ ...line60, qty: 50 }] }));
+      eq('R8 N29: 60 taken for repacking but 50 in the new cartons → refused', [/must be the same/.test(e29b || ''), sv.docs.has('R8RPK002')], [true, false]);
+      const e29c = await tryErrA(() => save({ ...ship('R8RPK003', A, 60), scans: [{ cid: A, code: 'X', unit: 'piece', qty: 60, full: 100, repack: true }], lines: [] }));
+      eq('R8 N29: carton marked Repack but no new cartons → refused', /no new cartons entered/.test(e29c || ''), true);
+      const good = { ...ship('R8RPK004', A, 60), pick: [{ code: 'X', qty: 60 }], scans: [{ cid: A, code: 'X', unit: 'piece', qty: 60, full: 100, repack: true }], lines: [line60] };
+      eq('R8 N29 control: pick 60 from a carton of 100, repacked as 2 × 30 → saved', await tryErrA(() => save(good)), null);
+      const all29 = [...sv.docs.values()];
+      const a29 = currentStock(all29).find((c) => c.cid === A);
+      eq('R8 N29 control: 40 left in the carton, 140 in PACK, rows agree, 60 shipped', [a29.qty, stock8(all29, 'PACK'), rows8(all29, 'PACK'), -XL8.stockRows([sv.docs.get('R8RPK004')], DEFAULT_SETTINGS, { all: all29 })[0].rows.reduce((n, r) => n + r[3], 0)], [40, 140, 140, 60]);
+      const g29 = sv.docs.get('R8RPK004');
+      eq('R8 N29 control: both new labels name their source; the packing list shows only the new cartons', [recordCartons(g29).map((c) => c.from), packingRows(g29).map((r) => [r.cartonNo, r.qty]), totals(g29).qty, pickProgress(g29).complete],
+        [[[{ cid: A, qty: 30 }], [{ cid: A, qty: 30 }]], [['1-2', 60]], 60, true]);
+      eq('R8 N29 control: no movement exceptions, no conflicts', [movementExceptions(all29).length, stockConflicts(all29).length], [0, 0]);
+
+      // N16: an approved pick of 20 cannot be exceeded through repacking
+      sv = await start();
+      await save({ ...ship('R8PCK001', A, 20), pick: [{ code: 'X', qty: 20 }] });
+      store.staff = { role: 'operator', active: true, whs: ['PACK'] };
+      const b16 = structuredClone(store.records.get('R8PCK001'));
+      const e16a = await tryErrA(() => saveRecord({ ...b16, lines: [line60] }, 'edited', { base: b16, check: saveChecks }));
+      const e16b = await tryErrA(() => saveRecord({ ...b16, scans: [...b16.scans, { cid: B, code: 'X', unit: 'piece', qty: 60, full: 100, repack: true }], lines: [line60] }, 'edited', { base: b16, check: saveChecks }));
+      store.staff = null;
+      eq('R8 N16: pick 20 kept, unlinked repack of 60 added → refused', [!!e16a, totals(sv.docs.get('R8PCK001')).qty], [true, 20]);
+      eq('R8 N16: pick 20 kept, linked repack of 60 more (80 > 20) → refused', [!!e16b, sv.docs.get('R8PCK001').scans.length], [true, 1]);
+
+      // N25: a receipt retry is the same request only when the count is the same
+      sv = await start();
+      const wait8 = RECEIPT_WAIT.ms; RECEIPT_WAIT.ms = 15;
+      // The server answers only when the test opens the gate (no timing races, also in a background tab).
+      let sent8 = 0, open8, gate8 = new Promise((r) => { open8 = r; });
+      sv.patchRecord = async (id, fields, { push }) => { sent8++; await gate8; const rec = sv.docs.get(id); sv.docs.set(id, { ...rec, ...fields, history: [...(rec.history || []), push] }); sv.deliver(id); };
+      const cnt = (ids, key) => confirmReceipt(RC.id, { by: 'T', ids, key, note: 'n' });
+      const t1 = await tryErrA(() => cnt([A], 'k8-1'));
+      const t2 = await tryErrA(() => cnt([A], 'k8-1'));
+      const t3 = await tryErrA(() => cnt([A, B], 'k8-1'));
+      eq('R8 N25: count A times out; the same count again shares the request; A+B under the same key → refused while waiting', [!!t1, !!t2, /still waiting/.test(t3 || ''), sent8], [true, true, true, 1]);
+      open8(); await gate8; await new Promise((r) => setTimeout(r, 0)); await new Promise((r) => setTimeout(r, 0));
+      RECEIPT_WAIT.ms = 2000;
+      const t4 = await tryErrA(() => cnt([A, B], 'k8-1'));
+      eq('R8 N25: after the answer (server has A), A+B under the same key → refused: "1 confirmed, 1 scan still on this phone"', [/1 carton\(s\) confirmed; 1 scan\(s\) still on this phone/.test(t4 || ''), sv.docs.get(RC.id).receipt.ids.length, store.records.get(RC.id).receipt.ids.length, sent8], [true, 1, 1, 1]);
+      eq('R8 N25 control: the identical count again → success, nothing sent', [await tryErrA(() => cnt([A], 'k8-1')), sent8], [null, 1]);
+      eq('R8 N25 control: A+B as a separate recount (new key) → recorded, 2 cartons on the server', [await tryErrA(() => cnt([A, B], 'k8-2')), sv.docs.get(RC.id).receipt.ids.length, sv.docs.get(RC.id).history.filter((h) => h.action === 'received').length], [null, 2, 2]);
+      RECEIPT_WAIT.ms = wait8;
+
+      // N17: restoring a voided shipment is a new take for the dispute check
+      sv = await start();
+      await save(ship('R8VDS001', A, 10, '2026-01-04'));
+      await voidRecord('R8VDS001', 'test');
+      const ret17 = { id: 'R8RET017', docNo: 'R8RET017', type: 'transfer', ret: true, reqNo: '', fromWh: 'PRO', toWh: 'PACK', date: '2026-01-03', status: 'active', lines: [], scans: [{ cid: A, code: 'X', unit: 'piece', qty: 30, full: 30 }] };
+      for (const r of [i17, ret17]) { sv.docs.set(r.id, r); sv.deliver(r.id); }
+      const e17 = await tryErrA(() => restoreRecord('R8VDS001'));
+      eq('R8 N17: carton A disputed → restoring the voided shipment of 10 is refused, it stays void', [!!disputed(A, 'R8VDS001'), /Cannot restore: .*unresolved stock problem/.test(e17 || ''), sv.docs.get('R8VDS001').status], [true, true, 'void']);
+      sv.docs.set('R8RET017', { ...ret17, status: 'void' }); sv.deliver('R8RET017');
+      eq('R8 N17 control: after the office voids the GR-less return, the restore goes through', [await tryErrA(() => restoreRecord('R8VDS001')), sv.docs.get('R8VDS001').status], [null, 'active']);
+
+      // N28: the demo is a connected story that passes the normal save checks, and every total agrees
+      sv = mkServer(); __testBackend(sv); store.records = new Map();
+      const demo = sampleRecords('2026-12-09');
+      const errs28 = [];
+      for (const r of demo) { const e = await tryErrA(() => saveRecord(r, 'created', { check: (c) => saveChecks(c) })); if (e) errs28.push(r.id + ': ' + e); }
+      eq('R8 N28: every demo record passes the form and history checks', errs28, []);
+      const all28 = [...sv.docs.values()];
+      eq('R8 N28: demo stock = stock rows in PRINT and PACK (1,000 box + 450 card in; 400 to PACK; 360 out)', [stock8(all28, 'PRINT'), rows8(all28, 'PRINT'), stock8(all28, 'PACK'), rows8(all28, 'PACK')], [1050, 1050, 40, 40]);
+      eq('R8 N28: demo has no exceptions or conflicts; first record is the handoff', [movementExceptions(all28).length, stockConflicts(all28).length, demo[0].id === DEMO_FIRST, demo[0].type], [0, 0, true, 'handoff']);
+      eq('R8 N28: demo carton 4 opened (40 left, original ID), new shipping cartons point to it', [currentStock(all28).find((c) => c.cid === 'DEMXH001-1-4').qty, recordCartons(sv.docs.get('DEMXS004')).map((c) => c.from[0].cid)], [40, ['DEMXH001-1-4', 'DEMXH001-1-4']]);
+      eq('R8 N28: demo shipment = pick 360 complete; packing list 3 as they are + 2 new', [pickProgress(sv.docs.get('DEMXS004')).complete, totals(sv.docs.get('DEMXS004')).qty, totals(sv.docs.get('DEMXS004')).cartons], [true, 360, 5]);
+      eq('R8 N28: demo dated the day it is loaded (the weekly dashboard shows it)', [...new Set(demo.map((r) => r.date))], ['2026-12-09']);
     }
 
     Object.assign(postingTries, keepTries);

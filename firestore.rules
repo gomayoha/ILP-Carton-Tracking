@@ -1,6 +1,6 @@
 rules_version = '2';
 
-// Firestore security rules for Idea L Pack · Carton Tracking (v1.13.0, ChatGPT rounds 6 + 7, 9 Dec 2026).
+// Firestore security rules for Idea L Pack · Carton Tracking (v1.14.0, ChatGPT rounds 6, 7 + 8, 9 Dec 2026).
 // Copy this whole file into Firebase console → Firestore Database → Rules → Publish, together with the
 // app of the same version (docs/SETUP.md). Older app versions can no longer save: that is intended.
 //
@@ -81,7 +81,23 @@ service cloud.firestore {
       let t = toWh();
       return validRecord(id) && sealed() && opNew(id)
         && nd().post.keys().hasOnly([f, t]) && nd().seqs.keys().hasOnly([f, t])
+        && freshAudit()
         && step(id, f, {}) && step(id, t, {});
+    }
+    // Audit fields (round 8, N27). A new record starts with no receipt, no print counts and one history line by
+    // this person. A posted change keeps the receipt, print counts and creation time as they are (they have
+    // their own small updates), moves the revision by one and adds exactly one history line, by this person.
+    function freshAudit() {
+      let h = nd().get('history', []);
+      return nd().get('receipt', null) == null && nd().get('printed', {}).size() == 0 && nd().get('lastPrintedAt', null) == null
+        && h.size() == 1 && h[0].get('by', '') == email();
+    }
+    function keptAudit() {
+      let oh = od().get('history', []);
+      let h = nd().get('history', []);
+      return nd().get('receipt', null) == od().get('receipt', null) && nd().get('printed', {}) == od().get('printed', {})
+        && nd().get('lastPrintedAt', null) == od().get('lastPrintedAt', null) && nd().get('createdAt', null) == od().get('createdAt', null)
+        && revUp() && h.size() == oh.size() + 1 && h.hasAll(oh) && h[oh.size()].get('by', '') == email();
     }
     // Old and new warehouses are all stepped; a warehouse on both sides is checked once.
     function postedEdit(id) {
@@ -93,7 +109,7 @@ service cloud.firestore {
       let op = resource.data.get('pick', []);
       return validRecord(id) && request.resource.data.type == resource.data.type && resource.data.get('deleted', false) == false
         && request.resource.data.postKey != resource.data.get('postKey', '')
-        && sealed() && opNew(id)
+        && sealed() && opNew(id) && keptAudit()
         && nd().post.diff(resource.data.get('post', {})).affectedKeys().hasOnly([f, t, of, ot])
         && nd().seqs.diff(os).affectedKeys().hasOnly([f, t, of, ot])
         // A saved pick list is changed (raised, replaced or removed) only by a supervisor (round 7, N16).

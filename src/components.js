@@ -78,7 +78,7 @@ export function Select({ value, onChange, options, cls = '' }) {
   </select>`;
 }
 
-export const Chip = ({ kind = 'info', icon, children }) => html`<span class=${'chip ' + kind}>${icon && html`<${Icon} name=${icon} />`}${children}</span>`;
+export const Chip = ({ kind = 'info', icon, children, cls = '' }) => html`<span class=${'chip ' + kind + (cls ? ' ' + cls : '')}>${icon && html`<${Icon} name=${icon} />`}${children}</span>`;
 
 export function PageHead({ eyebrow, title, sub, actions, back }) {
   return html`<div class="page-head">

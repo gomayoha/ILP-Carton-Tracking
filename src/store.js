@@ -715,6 +715,12 @@ export function restoreRecord(id) {
   const blocked = () => {
     const dep = statusBlockers(id, 'active');
     if (dep.length) throw new SaveRefused([tr(`Cannot restore: ${dep.map((r) => r.docNo).join(', ')} would no longer add up. Void that first, or keep this one void.`, `Không khôi phục được: ${dep.map((r) => r.docNo).join(', ')} sẽ không còn khớp. Hủy phiếu đó trước, hoặc giữ phiếu này ở trạng thái hủy.`)]);
+
+    // Restoring is a new take for the dispute check (ChatGPT round 8, N17): a voided shipment does not release a
+    // carton that has an unresolved stock problem. Checked again before every posting try.
+    const cur = getRecord(id) || rec;
+    const disp = disputedTakes(null, { ...cur, status: 'active' });
+    if (disp.length) throw new SaveRefused([tr('Cannot restore: ', 'Không khôi phục được: ') + disp.join(' ')]);
   };
   blocked();
   return setStatus(id, { status: 'active', voidReason: '', voidedAt: null }, 'restored', blocked);
@@ -733,9 +739,18 @@ function patch(id, fields, opts = {}, action) {
   const rec = getRecord(id);
   if (!rec) return null;
   const k = opts.key ? id + '|' + opts.key : '';
-  // Already on the server (this phone received it), e.g. retried after the answer was late: nothing to send.
-  if (opts.wait && state.mode === 'cloud' && opts.done && opts.done(rec)) return Promise.resolve(rec);
-  const h = opts.noHistory ? null : (k && inflight.get(k)?.h) || historyEntry(action, opts.key ? { key: opts.key } : {});
+  // Already on the server (this phone received it), e.g. retried after the answer was late: nothing to send, but
+  // only when the server holds EXACTLY this content (ChatGPT round 8, N25). A count that changed since (a carton
+  // scanned after the time-out) is refused with what is confirmed and what is not; the screen keeps the scans
+  // and the next confirm is a separate recount.
+  if (opts.wait && state.mode === 'cloud' && opts.done && opts.done(rec)) {
+    if (!opts.same || opts.same(rec)) return Promise.resolve(rec);
+    return Promise.reject(Object.assign(new SaveRefused([opts.differs ? opts.differs(rec) : tr('An earlier version of this was confirmed, not this one.', 'Một phiên bản trước đã được xác nhận, không phải phiên bản này.')]), { recount: true }));
+  }
+  // The same intent while its first request is still waiting: shares that request, if the content is the same.
+  const fl = k && inflight.get(k);
+  if (fl && opts.sig && fl.sig !== opts.sig) return Promise.reject(Object.assign(new SaveRefused([opts.waiting ? opts.waiting(fl) : tr('The first request is still waiting for the server.', 'Yêu cầu đầu tiên vẫn đang chờ máy chủ.')]), { recount: true }));
+  const h = opts.noHistory ? null : (fl && fl.h) || historyEntry(action, opts.key ? { key: opts.key } : {});
   const out = { ...rec, ...fields, rev: (rec.rev || 0) + 1, updatedAtClient: Date.now(), history: h ? [...(rec.history || []), h].slice(-50) : rec.history || [] };
   if (opts.inc) { out.printed = { ...(rec.printed || {}) }; for (const k of opts.inc) out.printed[k] = (out.printed[k] || 0) + 1; }
   const send = () => backend.patchRecord(id, { ...fields, rev: out.rev, updatedAtClient: out.updatedAtClient }, { inc: opts.inc || [], push: h });
@@ -744,7 +759,7 @@ function patch(id, fields, opts = {}, action) {
     let sent = k && inflight.get(k)?.p;
     if (!sent) {
       sent = send();
-      if (k) { inflight.set(k, { p: sent, h }); sent.then(() => inflight.delete(k), () => inflight.delete(k)); }
+      if (k) { inflight.set(k, { p: sent, h, sig: opts.sig || '', fields }); sent.then(() => inflight.delete(k), () => inflight.delete(k)); }
     }
     let timer;
     const late = new Promise((_, no) => { timer = setTimeout(() => no(new SaveRefused([tr('The server has not confirmed this yet. NOTHING is shown as done: your scans are kept on this phone. Check the record in a minute, then confirm again if needed.', 'Máy chủ chưa xác nhận. CHƯA ghi nhận: các thùng đã quét vẫn giữ trên máy. Kiểm tra lại chứng từ sau một phút, rồi xác nhận lại nếu cần.')])), RECEIPT_WAIT.ms); });
@@ -905,6 +920,9 @@ export const resetDemo = async () => {
 // The receiving warehouse confirms what it counted against a handoff / transfer.
 // `key` = this count's intent (kept by the receipt screen with its scans): the same count confirmed twice is sent
 // once and recorded once; a later recount gets a new key and is recorded separately (round 7, N25).
+// What a count says (who, which cartons, note, marked all), without its time or key: two confirmations are the
+// same count only when this is equal (ChatGPT round 8, N25).
+export const receiptSig = (rc) => (rc ? JSON.stringify([clean(rc.by), [...(rc.ids || [])].sort(), clean(rc.note), !!rc.markedAll]) : '');
 export function confirmReceipt(id, { by, ids, note, markedAll = false, key = '' }) {
   const rec = getRecord(id);
   if (!rec) return null;
@@ -913,7 +931,18 @@ export function confirmReceipt(id, { by, ids, note, markedAll = false, key = '' 
   // same intent; a recount after a confirmed receipt starts from another state, so it is a new one.
   const k = key || 'r-' + sigOf({ by: clean(by), ids: [...ids].sort(), note: clean(note), markedAll: !!markedAll, on: (rec.receipt && (rec.receipt.key || rec.receipt.at)) || 'none' });
   const receipt = { by: clean(by), at: Date.now(), ids: [...ids], note: clean(note), key: k, ...(markedAll ? { markedAll: true } : {}) };
-  return patch(id, { receipt, receivedBy: rec.receivedBy || clean(by) }, { wait: true, key: k, done: (r) => !!(r.receipt && r.receipt.key === k) }, 'received');
+  const sig = receiptSig(receipt);
+  // "1 confirmed, 1 scan still on this phone": what the server has of this count and what it does not.
+  const diff = (have) => {
+    const got = new Set((have && have.ids) || []);
+    const extra = receipt.ids.filter((x) => !got.has(x)).length;
+    const n = got.size;
+    return tr(`${n} carton(s) confirmed; ${extra ? `${extra} scan(s) still on this phone, NOT confirmed` : 'the names / note / marking on this screen are NOT confirmed'}. Nothing was lost: confirm again to record this as a separate recount.`,
+      `${n} thùng đã xác nhận; ${extra ? `${extra} thùng đã quét vẫn trên máy, CHƯA xác nhận` : 'tên / ghi chú / đánh dấu trên màn hình này CHƯA xác nhận'}. Không mất dữ liệu: bấm xác nhận lại để ghi thành một lần đếm lại riêng.`);
+  };
+  return patch(id, { receipt, receivedBy: rec.receivedBy || clean(by) }, { wait: true, key: k, sig,
+    done: (r) => !!(r.receipt && r.receipt.key === k), same: (r) => receiptSig(r.receipt) === sig, differs: (r) => diff(r.receipt),
+    waiting: (fl) => tr(`The first count (${((fl.fields.receipt || {}).ids || []).length} carton(s)) is still waiting for the server. This count is different (${receipt.ids.length}): nothing more was sent. Your scans stay on this phone: after the answer, confirm again and it is recorded as a separate recount.`, `Lần đếm đầu (${((fl.fields.receipt || {}).ids || []).length} thùng) vẫn đang chờ máy chủ. Lần này khác (${receipt.ids.length}): không gửi thêm. Các thùng đã quét vẫn trên máy: sau khi có kết quả, bấm xác nhận lại để ghi thành lần đếm lại riêng.`) }, 'received');
 }
 
 // Undoing one receipt is one intent (its key follows the receipt it undoes).

@@ -208,7 +208,7 @@ export function SettingsPage() {
         ${s.mode === 'local' && html`<${Btn} kind="danger-ghost" icon="trash" onClick=${() => setConfirmReset(true)}>${PRACTICE ? tr('Clear practice data', 'Xóa dữ liệu tập') : tr('Clear demo data', 'Xóa dữ liệu thử')}</${Btn}>`}
       </div>
     </section>
-    ${confirmReset && html`<${Confirm} title=${tr('Clear all demo data?', 'Xóa toàn bộ dữ liệu thử?')} danger confirmLabel=${tr('Clear demo data', 'Xóa dữ liệu thử')}
+    ${confirmReset && html`<${Confirm} title=${PRACTICE ? tr('Clear all practice data?', 'Xóa toàn bộ dữ liệu tập?') : tr('Clear all demo data?', 'Xóa toàn bộ dữ liệu thử?')} danger confirmLabel=${PRACTICE ? tr('Clear practice data', 'Xóa dữ liệu tập') : tr('Clear demo data', 'Xóa dữ liệu thử')}
       message=${tr('This removes the demo records, items and settings saved in this browser. It cannot be undone. (It does not touch any shared database.)', 'Thao tác này xóa chứng từ, mã hàng và cài đặt thử lưu trên trình duyệt này, không thể hoàn tác. (Không ảnh hưởng cơ sở dữ liệu dùng chung.)')}
       onConfirm=${resetDemo} onClose=${() => setConfirmReset(false)} />`}
   `;
