@@ -100,7 +100,16 @@ If a phone still on the old version tries to save, the server refuses it and the
 
 **Extra cost:** per save (not per carton): 1 read and 1 write per warehouse it touches, plus 1 read and 1 write for the save's receipt (`ops`). A few hundred a day at normal volume, far inside the free plan.
 
-**What the rules cannot check (known limit).** Firestore rules cannot add up quantities across records. A person with a valid account who builds a request by hand (outside the app) could still post a correctly numbered record that takes more than a carton holds. The app itself never does this, every phone would show it in red ("Not counted in stock" / "Stock conflict"), and the history names the account. Closing this fully needs a small server program (Firebase Cloud Functions), which needs the paid Blaze plan (a payment card; cents per day at this volume). That is a decision for Yohan / the company.
+**What the rules cannot check (known limit).** Firestore rules cannot add up quantities across records. A person with a valid account who builds a request by hand (outside the app) could still post a correctly numbered record that takes more than a carton holds. The app itself never does this, every phone would show it in red ("Not counted in stock" / "Stock conflict"), and the history names the account. Closing this fully needs a small server program (Firebase Cloud Functions), which needs the paid Blaze plan (a payment card; cents per day at this volume). **Decision (Yohan, 9 Dec 2026): no server program for now; supervised pilot.** The pilot follows the rules below. Revisit the decision before the Excel stock report is dropped, or as soon as a record turns up that the app did not make.
+
+### Pilot rules (supervised pilot, decided 9 Dec 2026)
+
+1. **The Excel stock report stays the official stock.** The warehouse keeps it exactly as today. The app runs alongside it and is checked against it.
+2. **Goods leave on today's papers.** The packing list / delivery note (PXK) and the warehouse manager's approval decide what ships. The app records the shipment by scanning; it does not authorise it.
+3. **Accounts only for named people.** One account per person (Step 4). Give supervisor or admin only to the few people who need it. Switch an account off (Settings → Staff accounts) the day someone leaves.
+4. **Daily check (supervisor, end of the day):** open the app. Any red banner ("Stock conflict", "Not counted in stock", "Server refused") is looked at the same day: open the record it names, find out what happened, void the wrong record, and note it in the Excel remark.
+5. **Weekly check (warehouse manager):** export the Stock data Excel from the app and compare a few items and shelves with the Excel stock report. Any difference is explained before the next week.
+6. **Stickers stay valid.** A sticker only carries the carton number, so labelling existing stock (30 Dec 2026) is not lost whatever is decided later about the server.
 
 ## Free-plan limits (Firebase Spark)
 
