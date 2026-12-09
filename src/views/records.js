@@ -58,7 +58,7 @@ export function RecordsPage({ query }) {
     }
     const ok = await copyText(toTSV(blocks[0].rows));
     const nc = blocks.exceptions.length;
-    toast(ok ? tr(`${blocks[0].rows.length} rows copied for ${blocks[0].wh.code}.`, `Đã sao chép ${blocks[0].rows.length} dòng cho ${blocks[0].wh.code}.`) + (nc ? ' ' + tr(`${nc} scan(s) NOT counted (stock problem shown in red): use "Stock rows .xlsx" to see them on the "Not counted" sheet.`, `${nc} lần quét KHÔNG được tính (lỗi tồn kho màu đỏ): dùng "Dòng stock .xlsx" để xem ở sheet "Not counted".`) : '') : tr('Could not copy', 'Không sao chép được'), ok ? (nc ? 'warn' : 'ok') : 'bad', nc ? 9000 : 3200);
+    toast(ok ? tr(`${blocks[0].rows.length} rows copied for ${blocks[0].wh.code}.`, `Đã sao chép ${blocks[0].rows.length} dòng cho ${blocks[0].wh.code}.`) + (nc ? ' ' + tr(`${nc} scan(s) / line(s) NOT counted (stock problem shown in red): use "Stock rows .xlsx" to see them on the "Not counted" sheet.`, `${nc} lần quét / dòng KHÔNG được tính (lỗi tồn kho màu đỏ): dùng "Dòng stock .xlsx" để xem ở sheet "Not counted".`) : '') : tr('Could not copy', 'Không sao chép được'), ok ? (nc ? 'warn' : 'ok') : 'bad', nc ? 9000 : 3200);
   };
 
   const types = [['all', tr('All', 'Tất cả')], ['handoff', typeShort('handoff')], ['inbound', typeShort('inbound')], ['putaway', typeShort('putaway')], ['count', typeShort('count')], ['opening', typeShort('opening')], ['issue', typeShort('issue')], ['return', typeShort('return')], ['transfer', typeShort('transfer')], ['shipment', typeShort('shipment')]];

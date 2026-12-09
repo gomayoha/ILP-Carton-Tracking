@@ -156,6 +156,7 @@ await expect('R7 N16 control: supervisor raises it → accepted', await commit(S
   await full('R8 N27: posted change that empties the history → refused', (g) => ({ ...g, history: [] }));
   await full('R8 N27: posted change that adds no history line → refused', (g) => ({ ...g, history: last.get('R7EXTR01').history }));
   await full('R8 N27: posted change that rewrites an old history line → refused', (g) => ({ ...g, history: [{ at: 1, action: 'created', by: SUP }, ...g.history.slice(1)] }));
+  await full('R9: posted change that keeps every old history line but swaps their order → refused', (g) => ({ ...g, history: [g.history[1], g.history[0], ...g.history.slice(2)] }));
   await full('R8 N27: posted change whose new history line names someone else → refused', (g) => ({ ...g, history: [...g.history.slice(0, -1), { ...g.history.slice(-1)[0], by: SUP }] }));
   await full('R8 N27: posted change that adds two history lines → refused', (g) => ({ ...g, history: [...g.history, { at: 99, action: 'x', by: OP }] }));
   await full('R8 N27: posted change with the revision not +1 → refused', (g) => ({ ...g, rev: g.rev + 5 }));

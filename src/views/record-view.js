@@ -162,7 +162,7 @@ export function RecordView({ id }) {
     const text = blocks.map((b) => toTSV(b.rows)).join('\r\n');
     const ok = await copyText(text);
     const nc = blocks.exceptions.length;
-    toast(ok ? tr('Rows copied — paste into the stock report sheet (click the first empty cell in column A).', 'Đã sao chép — dán vào sheet stock report (bấm ô trống đầu tiên ở cột A).') + (nc ? ' ' + tr(`${nc} scan(s) were NOT counted (see "Not counted" below).`, `${nc} lần quét KHÔNG được tính (xem "Không được tính" bên dưới).`) : '') : tr('Could not copy', 'Không sao chép được'), ok ? (nc ? 'warn' : 'ok') : 'bad', nc ? 9000 : 5000);
+    toast(ok ? tr('Rows copied — paste into the stock report sheet (click the first empty cell in column A).', 'Đã sao chép — dán vào sheet stock report (bấm ô trống đầu tiên ở cột A).') + (nc ? ' ' + tr(`${nc} scan(s) / line(s) were NOT counted (see the red notes below).`, `${nc} lần quét / dòng KHÔNG được tính (xem ghi chú màu đỏ bên dưới).`) : '') : tr('Could not copy', 'Không sao chép được'), ok ? (nc ? 'warn' : 'ok') : 'bad', nc ? 9000 : 5000);
   };
   const toggle = (cid) => setSelected((prev) => { const n = new Set(prev); n.has(cid) ? n.delete(cid) : n.add(cid); return n; });
 

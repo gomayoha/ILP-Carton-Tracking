@@ -658,6 +658,18 @@
       const twice = [RC, { ...shipAll, scans: [{ ...shipAll.scans[0], qty: 70 }] }, { ...shipAll, id: 'R6SHP070', docNo: 'R6SHP070', createdAt: 6, scans: [{ ...shipAll.scans[0], qty: 70 }] }];
       eq('R6 N23: two shipments of 70 from one 100 (offline / legacy) → the second exports 30, the rest listed', [rowsOf(twice, twice), movementExceptions(twice).map((m) => [m.rec.id, m.tried, m.accepted, m.why])], [[100, -70, -30], [['R6SHP070', 70, 30, 'tooMuch']]]);
     }
+    // Round 9, N30: an old shipment entered as lines only (no source cartons) is never a clean-looking export
+    {
+      const hist = historicalExamples()[1];
+      const linked = { id: 'R9LNK001', docNo: 'R9LNK001', type: 'shipment', customer: 'C', fromWh: 'PACK', date: '2026-01-05', createdAt: 9, status: 'active', scans: [{ cid: A, code: 'X', unit: 'piece', qty: 60, full: 100, repack: true }], lines: [{ ln: 1, code: 'X', qty: 60, ppc: 30, unit: 'piece' }] };
+      const nsrc = (sel, all = sel) => XL.stockRows(sel, DEFAULT_SETTINGS, { all }).exceptions.filter((m) => m.why === 'noSource').map((m) => [m.rec.docNo, m.code, m.tried, m.accepted]);
+      eq('R9 N30: historical shipment IDE0004000 (13,009 pcs, no source cartons) → no stock rows, but listed per item as not counted', [rowsOf([hist]), nsrc([hist]), sum(nsrc([hist]).map((x) => x[2]))], [[], [['IDE0004000', 'ILPDIM13033191', 8963, 0], ['IDE0004000', 'ILPDIM13033192', 4046, 0]], 13009]);
+      eq('R9 N30: also when exporting a date range that holds it, among other records', nsrc([RC, hist].filter((r) => (r.date || '') >= '2026-01-01'), [RC, hist]).length, 2);
+      eq('R9 N30: a date range without it → not listed', nsrc([RC], [RC, hist]), []);
+      eq('R9 N30 control: the linked new shipment → its normal rows, nothing listed', [rowsOf([linked], [RC, linked]), nsrc([linked], [RC, linked])], [[-60], []]);
+      eq('R9 N30 control: a voided old shipment → not listed', nsrc([{ ...hist, status: 'void' }]), []);
+      eq('R9 N30: the "Not counted" reason says stock was not reduced', /stock NOT reduced/.test(XL.exceptionText({ why: 'noSource' })), true);
+    }
   }
 
   {
@@ -1065,6 +1077,45 @@
       eq('R8 N25 control: the identical count again → success, nothing sent', [await tryErrA(() => cnt([A], 'k8-1')), sent8], [null, 1]);
       eq('R8 N25 control: A+B as a separate recount (new key) → recorded, 2 cartons on the server', [await tryErrA(() => cnt([A, B], 'k8-2')), sv.docs.get(RC.id).receipt.ids.length, sv.docs.get(RC.id).history.filter((h) => h.action === 'received').length], [null, 2, 2]);
       RECEIPT_WAIT.ms = wait8;
+
+      // Round 9, N25: this phone's own pending copy (not yet accepted by the server) never counts as confirmed
+      {
+        const tick = () => new Promise((r) => setTimeout(r, 0));
+        const w9 = RECEIPT_WAIT.ms; RECEIPT_WAIT.ms = 15;
+        // The phone shows its own change at once (marked _pending); the server answers only when the test says so.
+        const pendingServer = (sv) => { let n = 0, answer; sv.patchRecord = (id, fields, { push }) => { n++; __testReceive([{ id, data: { ...structuredClone(sv.docs.get(id)), ...fields, _pending: true } }]); return new Promise((ok, no) => { answer = { ok: () => { const rec = sv.docs.get(id); sv.docs.set(id, { ...rec, ...fields, history: [...(rec.history || []), push] }); sv.deliver(id); ok(); }, no: () => { sv.deliver(id); no(Object.assign(new Error('permission-denied'), { code: 'permission-denied' })); } }; }); }; return { sends: () => n, answer: () => answer }; };
+        // (a) late refusal
+        let sv9 = await start(); let ps = pendingServer(sv9);
+        const cnt9 = () => confirmReceipt(RC.id, { by: 'T', ids: [A], note: '', key: 'k9-a' });
+        const a1 = await tryErrA(cnt9), a2 = await tryErrA(cnt9);
+        eq('R9 N25: own pending copy on the phone, no server answer → first AND retry not confirmed, sent once, server has nothing', [!!a1, !!a2, ps.sends(), !!sv9.docs.get(RC.id).receipt], [true, true, 1, false]);
+        ps.answer().no(); await tick(); await tick();
+        eq('R9 N25: the server then refuses → the phone shows no receipt', [!!store.records.get(RC.id).receipt, !!store.records.get(RC.id)._pending], [false, false]);
+        sv9.patchRecord = async (id, fields, { push }) => { const rec = sv9.docs.get(id); sv9.docs.set(id, { ...rec, ...fields, history: [...(rec.history || []), push] }); sv9.deliver(id); };
+        eq('R9 N25: confirming again after the refusal → sent and confirmed', [await tryErrA(cnt9), !!sv9.docs.get(RC.id).receipt], [null, true]);
+        // (b) late success
+        sv9 = await start(); ps = pendingServer(sv9);
+        const cntb = () => confirmReceipt(RC.id, { by: 'T', ids: [A], note: '', key: 'k9-b' });
+        const b1 = await tryErrA(cntb);
+        ps.answer().ok(); await tick(); await tick();
+        const b2 = await tryErrA(cntb);
+        eq('R9 N25: late success, then the same count again → success, nothing sent twice, ONE receipt line', [!!b1, b2, ps.sends(), sv9.docs.get(RC.id).history.filter((h) => h.action === 'received').length], [true, null, 1, 1]);
+        // (c) restarted phone: a pending copy but no request of this session
+        sv9 = await start(); let sentC = 0; sv9.patchRecord = async () => { sentC++; };
+        __testReceive([{ id: RC.id, data: { ...structuredClone(sv9.docs.get(RC.id)), receipt: { by: 'T', at: 1, ids: [A], note: '', key: 'k9-c' }, _pending: true } }]);
+        const c1 = await tryErrA(() => confirmReceipt(RC.id, { by: 'T', ids: [A], note: '', key: 'k9-c' }));
+        eq('R9 N25: pending copy left from before a restart → refused "still waiting", nothing sent', [/still waiting to reach the server/.test(c1 || ''), sentC], [true, 0]);
+        // (d) undo: the same for the phone's own pending undo
+        sv9 = await start();
+        sv9.patchRecord = async (id, fields, { push }) => { const rec = sv9.docs.get(id); sv9.docs.set(id, { ...rec, ...fields, history: [...(rec.history || []), push] }); sv9.deliver(id); };
+        await confirmReceipt(RC.id, { by: 'T', ids: [A], note: '', key: 'k9-d' });
+        ps = pendingServer(sv9);
+        const d1 = await tryErrA(() => clearReceipt(RC.id)), d2 = await tryErrA(() => clearReceipt(RC.id));
+        eq('R9 N25: undo — own pending copy, no answer → first AND retry not confirmed, the server keeps the receipt', [!!d1, !!d2, ps.sends(), !!sv9.docs.get(RC.id).receipt], [true, true, 1, true]);
+        ps.answer().no(); await tick(); await tick();
+        eq('R9 N25: undo refused by the server → the phone shows the receipt again', [!!store.records.get(RC.id).receipt], [true]);
+        RECEIPT_WAIT.ms = w9;
+      }
 
       // N17: restoring a voided shipment is a new take for the dispute check
       sv = await start();

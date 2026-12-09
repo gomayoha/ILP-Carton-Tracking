@@ -743,7 +743,14 @@ function patch(id, fields, opts = {}, action) {
   // only when the server holds EXACTLY this content (ChatGPT round 8, N25). A count that changed since (a carton
   // scanned after the time-out) is refused with what is confirmed and what is not; the screen keeps the scans
   // and the next confirm is a separate recount.
-  if (opts.wait && state.mode === 'cloud' && opts.done && opts.done(rec)) {
+  // A copy marked _pending is this phone's OWN change that the server has not accepted yet (ChatGPT round 9, N25):
+  // it proves nothing. While the first request is still out, the retry waits for that same request (below);
+  // without one (e.g. the app was restarted while it was queued), nothing more is sent and nothing is shown as done.
+  const fl0 = k && inflight.get(k);
+  if (opts.wait && state.mode === 'cloud' && opts.done && opts.done(rec) && rec._pending && !fl0) {
+    return Promise.reject(new SaveRefused([tr('This is still waiting to reach the server (sent earlier from this phone). NOTHING is shown as done and nothing more was sent. Check the record in a minute, then confirm again if needed.', 'Việc này vẫn đang chờ đến máy chủ (đã gửi trước đó từ máy này). CHƯA ghi nhận và không gửi thêm. Kiểm tra lại chứng từ sau một phút, rồi xác nhận lại nếu cần.')]));
+  }
+  if (opts.wait && state.mode === 'cloud' && opts.done && !rec._pending && opts.done(rec)) {
     if (!opts.same || opts.same(rec)) return Promise.resolve(rec);
     return Promise.reject(Object.assign(new SaveRefused([opts.differs ? opts.differs(rec) : tr('An earlier version of this was confirmed, not this one.', 'Một phiên bản trước đã được xác nhận, không phải phiên bản này.')]), { recount: true }));
   }

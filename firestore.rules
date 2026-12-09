@@ -97,7 +97,7 @@ service cloud.firestore {
       let h = nd().get('history', []);
       return nd().get('receipt', null) == od().get('receipt', null) && nd().get('printed', {}) == od().get('printed', {})
         && nd().get('lastPrintedAt', null) == od().get('lastPrintedAt', null) && nd().get('createdAt', null) == od().get('createdAt', null)
-        && revUp() && h.size() == oh.size() + 1 && h.hasAll(oh) && h[oh.size()].get('by', '') == email();
+        && revUp() && h.size() == oh.size() + 1 && h[0:oh.size()] == oh && h[oh.size()].get('by', '') == email();
     }
     // Old and new warehouses are all stepped; a warehouse on both sides is checked once.
     function postedEdit(id) {

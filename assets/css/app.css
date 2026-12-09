@@ -334,7 +334,8 @@ table.data.edit .input { min-height: 38px; font-size: 13.5px; }
 .empty svg { width: 32px; height: 32px; margin: 0 auto 12px; display: block; }
 .empty h4 { font: 400 24px/1.2 var(--serif); margin: 0 0 8px; }
 .empty p { font-size: 14px; color: var(--muted); max-width: 460px; margin: 0 auto; }
-.modal-back { position: fixed; inset: 0; z-index: 80; background: rgb(0 0 0 / .4); display: grid; place-items: center; padding: 16px; animation: fade .15s ease; }
+.modal-back { position: fixed; inset: 0; z-index: 80; background: rgb(0 0 0 / .4); display: grid; grid-template-columns: minmax(0, 1fr); place-items: center; padding: 16px; animation: fade .15s ease; }
+/* minmax(0, 1fr): the window never grows wider than the screen to fit a wide table; the table scrolls inside it */
 @keyframes fade { from { opacity: 0; } }
 .modal { background: var(--white); border-radius: 14px; width: min(560px, 100%); max-height: calc(100vh - 32px); display: flex; flex-direction: column; box-shadow: 0 24px 60px rgb(0 0 0 / .3); }
 .modal.wide { width: min(920px, 100%); }

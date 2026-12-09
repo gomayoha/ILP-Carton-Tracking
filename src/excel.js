@@ -2,7 +2,7 @@
 
 import { tr } from './i18n.js';
 import { loadScript, norm, clean, num, today, fmtDate, toCSV, downloadFile } from './util.js';
-import { packingRows, totals, movementBlocks, movementExceptions, exceptionMap, LAYOUTS, recordCartons, split, fmtWO, warehouse, scanGroups, packingListLines, rackOf, locLabel, STOCK_IN_HEADER, STOCK_DATA_HEADER, docPO, docSupplier, docNumber, qrInRows, looseLines } from './model.js';
+import { packingRows, totals, movementBlocks, movementExceptions, exceptionMap, LAYOUTS, recordCartons, split, fmtWO, warehouse, scanGroups, packingListLines, repackBalance, rackOf, locLabel, STOCK_IN_HEADER, STOCK_DATA_HEADER, docPO, docSupplier, docNumber, qrInRows, looseLines } from './model.js';
 import { itemToRow, rowToItem } from './store.js';
 
 async function XLSX() {
@@ -220,8 +220,20 @@ export function stockRows(records, settings, { all = null } = {}) {
       byWh.get(key).rows.push(...b.rows);
     }
   }
+  // Goods shipped in new cartons with no source carton scanned (old shipments, v1.10–v1.13, entered as lines only):
+  // nothing can be taken from stock because nobody knows which cartons they came from, so they are listed for the
+  // office to reconcile with the paper / Excel, per document and item (ChatGPT round 9, N30). A linked repack has
+  // nothing left over and is not listed.
+  const unsourced = [];
+  for (const rec of sorted) {
+    if (rec.status === 'void' || rec.type !== 'shipment') continue;
+    for (const b of repackBalance(rec)) {
+      const left = Math.round((b.packed - b.taken) * 1000) / 1000;
+      if (left > 0) unsourced.push({ rec, i: -1, cid: '', code: b.code, unit: b.unit, tried: left, accepted: 0, why: 'noSource' });
+    }
+  }
   const out = [...byWh.values()];
-  Object.defineProperty(out, 'exceptions', { value: exc.filter((m) => ids.has(m.rec.id)), enumerable: false });
+  Object.defineProperty(out, 'exceptions', { value: [...exc.filter((m) => ids.has(m.rec.id)), ...unsourced], enumerable: false });
   return out;
 }
 
@@ -233,6 +245,7 @@ export const EXCEPTION_WHY = {
   used: ['Carton was already used up at Production', 'Thùng đã giao hết cho sản xuất'],
   otherWh: ['Carton was in another warehouse', 'Thùng đang ở kho khác'],
   unknown: ['Carton not known', 'Không biết thùng này'],
+  noSource: ['Shipped in new cartons, no source carton scanned: stock NOT reduced. Check the paper / Excel', 'Xuất trong thùng mới, không quét thùng nguồn: tồn kho CHƯA trừ. Kiểm tra phiếu giấy / Excel'],
 };
 export const exceptionText = (m) => { const w = EXCEPTION_WHY[m.why] || [m.why, m.why]; return tr(w[0], w[1]); };
 
@@ -248,7 +261,7 @@ export async function downloadStockRows(records, settings, label, all = null) {
   }
   if (blocks.exceptions.length) {
     const head = ['Doc no', 'Date', 'Carton', 'Item', 'Quantity tried', 'Quantity counted', 'Not counted', 'Why'];
-    const rows = blocks.exceptions.map((m) => { const s = (m.rec.scans || [])[m.i] || {}; return [m.rec.docNo || m.rec.id, m.rec.date || '', m.cid, s.code || '', m.tried, m.accepted, Math.round((m.tried - m.accepted) * 1000) / 1000, exceptionText(m)]; });
+    const rows = blocks.exceptions.map((m) => { const s = (m.rec.scans || [])[m.i] || {}; return [m.rec.docNo || m.rec.id, m.rec.date || '', m.cid || tr('(no source carton)', '(không có thùng nguồn)'), m.code || s.code || '', m.tried, m.accepted, Math.round((m.tried - m.accepted) * 1000) / 1000, exceptionText(m)]; });
     X.utils.book_append_sheet(wb, sheetFrom(X, [head, ...rows], [14, 12, 18, 18, 12, 12, 12, 40], [1]), 'Not counted');
   }
   if (!blocks.length) X.utils.book_append_sheet(wb, X.utils.aoa_to_sheet([['No movements in this selection']]), 'Empty');
