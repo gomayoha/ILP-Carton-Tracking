@@ -51,14 +51,18 @@ export function RecordsPage({ query }) {
   const copyAll = async () => {
     // Quantities are accepted on the whole history, then filtered (ChatGPT round 6, N23).
     const blocks = stockRows(list, s.settings, { all: [...s.records.values()] });
-    if (!blocks.length) return toast(tr('Nothing to copy.', 'Không có gì để sao chép.'), 'bad');
+    const nc = blocks.exceptions.length;
+    // Lines left out of the stock rows (stock problem, old shipment without source cartons): said every time,
+    // also when nothing is copied (ChatGPT file 26, N30).
+    const notCounted = nc ? ' ' + tr(`${nc} scan(s) / line(s) NOT counted: see "Stock rows .xlsx" → sheet "Not counted".`, `${nc} lần quét / dòng KHÔNG được tính: xem "Dòng stock .xlsx" → sheet "Not counted".`) : '';
+    // No row to copy: the clipboard is left as it was (an empty copy would look like a successful one).
+    if (!blocks.some((b) => b.rows.length)) return toast(tr('0 rows copied.', 'Đã sao chép 0 dòng.') + (notCounted || ' ' + tr('These records have no stock rows.', 'Các chứng từ này không có dòng stock.')), nc ? 'warn' : 'bad', nc ? 12000 : 4000);
     if (blocks.length > 1) {
-      toast(tr('These records touch more than one warehouse sheet — use "Stock rows .xlsx" to get one sheet per warehouse.', 'Các chứng từ liên quan nhiều kho — dùng "Dòng stock .xlsx" để có mỗi kho một sheet.'), 'bad', 6000);
+      toast(tr('0 rows copied. These records touch more than one warehouse sheet — use "Stock rows .xlsx" to get one sheet per warehouse.', 'Đã sao chép 0 dòng. Các chứng từ liên quan nhiều kho — dùng "Dòng stock .xlsx" để có mỗi kho một sheet.') + notCounted, 'bad', nc ? 12000 : 6000);
       return;
     }
     const ok = await copyText(toTSV(blocks[0].rows));
-    const nc = blocks.exceptions.length;
-    toast(ok ? tr(`${blocks[0].rows.length} rows copied for ${blocks[0].wh.code}.`, `Đã sao chép ${blocks[0].rows.length} dòng cho ${blocks[0].wh.code}.`) + (nc ? ' ' + tr(`${nc} scan(s) / line(s) NOT counted (stock problem shown in red): use "Stock rows .xlsx" to see them on the "Not counted" sheet.`, `${nc} lần quét / dòng KHÔNG được tính (lỗi tồn kho màu đỏ): dùng "Dòng stock .xlsx" để xem ở sheet "Not counted".`) : '') : tr('Could not copy', 'Không sao chép được'), ok ? (nc ? 'warn' : 'ok') : 'bad', nc ? 9000 : 3200);
+    toast(ok ? tr(`${blocks[0].rows.length} rows copied for ${blocks[0].wh.code}.`, `Đã sao chép ${blocks[0].rows.length} dòng cho ${blocks[0].wh.code}.`) + notCounted : tr('Could not copy', 'Không sao chép được'), ok ? (nc ? 'warn' : 'ok') : 'bad', nc ? 12000 : 3200);
   };
 
   const types = [['all', tr('All', 'Tất cả')], ['handoff', typeShort('handoff')], ['inbound', typeShort('inbound')], ['putaway', typeShort('putaway')], ['count', typeShort('count')], ['opening', typeShort('opening')], ['issue', typeShort('issue')], ['return', typeShort('return')], ['transfer', typeShort('transfer')], ['shipment', typeShort('shipment')]];

@@ -93,25 +93,48 @@ function plain(data, pending = false) {
 }
 
 // Load what this device already has, then listen only for newer changes.
+// A cached document can hold this phone's OWN change that the server has not accepted yet (written before the
+// app was closed; Firestore sends it again on start). It is passed on marked _pending, never as a confirmed
+// copy, and that one document is watched on its own until the server answers (ChatGPT file 26, N25): an
+// accepted change arrives without the mark; a refused one is rolled back by Firestore to the server's copy,
+// which the "newer than" query below would never send (its date is older), so only this watch reports it.
 async function deltaListen(name, cb, trackStatus) {
   const col = fs.collection(db, name);
   let maxTs = null;
+  const waiting = [];
   try {
     const snap = await fs.getDocsFromCache(col);
     const list = [];
     snap.forEach((d) => {
       const data = d.data();
-      list.push({ id: d.id, data: plain(data) });
+      const own = !!(d.metadata && d.metadata.hasPendingWrites);
+      list.push({ id: d.id, data: plain(data, own) });
+      if (own) waiting.push(d.id);
       if (data.updatedAt && typeof data.updatedAt.toMillis === 'function' && (!maxTs || data.updatedAt.toMillis() > maxTs.toMillis())) maxTs = data.updatedAt;
     });
     if (list.length) cb(list);
   } catch { /* empty cache on first run */ }
+  for (const id of waiting) watchUntilAnswered(name, id, cb);
   const q = maxTs ? fs.query(col, fs.where('updatedAt', '>', maxTs)) : fs.query(col);
   fs.onSnapshot(q, { includeMetadataChanges: true }, (snap) => {
-    const list = snap.docChanges().filter((c) => c.type !== 'removed').map((c) => ({ id: c.doc.id, data: plain(c.doc.data(), c.doc.metadata.hasPendingWrites) }));
+    // includeMetadataChanges here too: "the server accepted it" can change only the pending mark, not the data.
+    const list = snap.docChanges({ includeMetadataChanges: true }).filter((c) => c.type !== 'removed').map((c) => ({ id: c.doc.id, data: plain(c.doc.data(), c.doc.metadata.hasPendingWrites) }));
     if (list.length) cb(list);
     if (trackStatus) hooks.onStatus({ synced: !snap.metadata.fromCache });
   }, onErr);
+}
+
+// One document with an unconfirmed change of this phone: report every version of it (still pending, accepted or
+// rolled back after a refusal) until the server has answered, then stop watching (one read).
+function watchUntilAnswered(name, id, cb) {
+  let stop = null, done = false;
+  try {
+    stop = fs.onSnapshot(fs.doc(db, name, id), { includeMetadataChanges: true }, (d) => {
+      if (d.exists()) cb([{ id: d.id, data: plain(d.data(), d.metadata.hasPendingWrites) }]);
+      if (!d.metadata.hasPendingWrites && !d.metadata.fromCache) { done = true; if (stop) stop(); }
+    }, onErr);
+    if (done && stop) stop();
+  } catch (e) { console.error(e); }
 }
 
 function assemble(meta, snap) {
@@ -338,3 +361,6 @@ export async function signOut() {
   if (authApi) await authApi.signOut(authInst);
   location.reload();
 }
+
+// Tests only: run the record loading (deltaListen) against a fake Firestore (restart with a pending change).
+export function __testListen(fakeFs, fakeHooks) { fs = fakeFs; db = {}; hooks = fakeHooks; return deltaListen; }

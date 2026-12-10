@@ -3,9 +3,9 @@
 
 import { tr, bi } from './i18n.js';
 import { qrSvg, cartonPayload, recordPayload, locationPayload } from './qr.js';
-import { recordCartons, packingRows, totals, notation, fmtWO, unitLabel, warehouse, scanGroups, typeName, FSC, pickPlan, currentStock, locLabel, locParts, supplierStickerRows } from './model.js';
+import { recordCartons, packingRows, totals, notation, fmtWO, unitLabel, warehouse, scanGroups, typeName, FSC, pickPlan, currentStock, splitAvailable, locLabel, locParts, supplierStickerRows } from './model.js';
 import { fmtDate, fmtNum, fmtDec, num, round } from './util.js';
-import { state } from './store.js';
+import { state, conflicts } from './store.js';
 
 export const LABEL_PRESETS = {
   'thermal-100x70': { w: 100, h: 70, en: 'Thermal roll · 100 × 70 mm', vi: 'Cuộn nhiệt · 100 × 70 mm' },
@@ -89,7 +89,7 @@ export function labelHTML(carton, rec, preset, opts = {}) {
       // TOTAL / ODD QUANTITY are on the slip, not the sticker (Ms Ly, Nov 2026): each sticker shows only its own carton.
     ].join('');
     fsc = fscRow(carton.fsc, ['100% FSC', 'FSC Mix Credit', 'FSC Recycled', 'Non FSC']);
-    foot = `<span>${esc(carton.id)}</span><span>${esc(rec.docNo || '')} · ${esc(rec.opening ? 'OPENING STOCK' : typeShortPrint(rec.type))}</span>`;
+    foot = `<span>${esc(carton.id)}</span><span>${esc(rec.docNo || '')} · ${esc(rec.opening ? 'OPENING STOCK' : typeShortPrint(rec.type, rec))}</span>`;
   }
   return `<div class="label ${pack ? 'pack' : 'print'}" style="--lw:${p.w}mm;--lh:${p.h}mm;--s:${s}">
     ${head}
@@ -100,7 +100,8 @@ export function labelHTML(carton, rec, preset, opts = {}) {
   </div>`;
 }
 
-const typeShortPrint = (t) => ({ handoff: 'PRO → WH', inbound: 'SUPPLIER → WH', transfer: 'TRANSFER', shipment: 'SHIPMENT' }[t] || '');
+// Label footer: where the carton went when it was labelled (warehouse code, so the floor sees it at a glance).
+const typeShortPrint = (t, rec = {}) => ({ handoff: `PRO → ${rec.toWh || 'WH'}`, inbound: `SUPPLIER → ${rec.toWh || 'WH'}`, transfer: rec.fromWh && rec.toWh ? `${rec.fromWh} → ${rec.toWh}` : 'TRANSFER', shipment: 'SHIPMENT' }[t] || '');
 
 export function labelsPage(cartons, rec, preset, opts) {
   const p = LABEL_PRESETS[preset] || LABEL_PRESETS['thermal-100x70'];
@@ -257,7 +258,9 @@ export function packingListHTML(rec) {
 
 export function pickListData(rec) {
   // Stock without this record, the same as the phone screen (review N4).
-  return pickPlan(rec, currentStock([...state.records.values()].filter((r) => r.id !== rec.id)));
+  // Only cartons that may move (confirmed on their receipt, no stock dispute); the others are named on short items.
+  const { ok, held, disputed } = splitAvailable(currentStock([...state.records.values()].filter((r) => r.id !== rec.id)), state.records.values(), { problems: conflicts(), exceptId: rec.id });
+  return pickPlan(rec, ok, held, disputed);
 }
 
 export function pickListHTML(rec) {
@@ -275,7 +278,7 @@ export function pickListHTML(rec) {
       <td class="r b">${fmtNum(r.qty)}${r.open ? `<small>open 1 carton: take ${fmtNum(r.open)} pcs<br>mở 1 thùng: lấy ${fmtNum(r.open)}</small>` : ''}</td>
       <td class="tick"></td>
     </tr>`).join('');
-  const shortRows = short.map((r) => `<tr><td class="mono">${esc(r.code)}<small>${esc(r.ref)}</small></td><td>${esc(r.desc)}</td><td class="r">${fmtNum(r.need)}</td><td class="r">${fmtNum(r.onHand)}</td><td class="r b">${fmtNum(r.missing)}</td></tr>`).join('');
+  const shortRows = short.map((r) => `<tr><td class="mono">${esc(r.code)}<small>${esc(r.ref)}</small></td><td>${esc(r.desc)}</td><td class="r">${fmtNum(r.need)}</td><td class="r">${fmtNum(r.onHand)}${r.waiting ? `<small>+ ${fmtNum(r.waiting)} pending receipt · chờ xác nhận nhận</small>` : ''}${r.dispute ? `<small>+ ${fmtNum(r.dispute)} Stock dispute · Lỗi tồn kho</small>` : ''}</td><td class="r b">${fmtNum(r.missing)}</td></tr>`).join('');
   const meta = (k, v) => `<div><span>${k}</span><b>${esc(v || '—')}</b></div>`;
   return `<div class="doc picklist">
     <header class="doc-head">
@@ -302,7 +305,7 @@ export function pickListHTML(rec) {
       <tfoot><tr><td colspan="6" class="r">Total · Tổng</td><td class="c">${totC}</td><td class="r">${fmtNum(totQ)}</td><td></td></tr></tfoot>
     </table>
     ${short.length ? `<h3 class="pick-short">Not enough stock · Không đủ tồn kho</h3>
-    <table class="doc-table"><thead><tr><th>Item code<small>Mã hàng</small></th><th>Description<small>Tên hàng</small></th><th class="r">Still to pick<small>Cần lấy</small></th><th class="r">In stock<small>Tồn kho</small></th><th class="r">Short<small>Thiếu</small></th></tr></thead><tbody>${shortRows}</tbody></table>` : ''}
+    <table class="doc-table"><thead><tr><th>Item code<small>Mã hàng</small></th><th>Description<small>Tên hàng</small></th><th class="r">Still to pick<small>Cần lấy</small></th><th class="r">Available<small>Sẵn có</small></th><th class="r">Short<small>Thiếu</small></th></tr></thead><tbody>${shortRows}</tbody></table>` : ''}
     <div class="signs">
       <div><span>Picked by · Người lấy hàng</span><b></b></div>
       <div><span>Checked by · Người kiểm tra</span><b></b></div>

@@ -95,8 +95,8 @@ export function Home() {
     ${/* What the manager must act on: receipts by state and unresolved stock problems, kept apart (round 8). */ ''}
     <section class="status-row">
       <a class="status-box" href="#/records"><b>${confirmed.length}</b><span>${tr('receipts confirmed', 'phiếu đã xác nhận nhận')}</span></a>
-      <a class=${'status-box' + (awaiting.length ? ' warn' : '')} href=${awaiting.length ? '#/r/' + awaiting[0].r.id : '#/records'}><b>${awaiting.length}</b><span>${tr('awaiting receipt (not yet stock to count on)', 'chờ xác nhận nhận (chưa tính là hàng sẵn có)')}</span></a>
-      <a class=${'status-box' + (short.length ? ' warn' : '')} href=${short.length ? '#/r/' + short[0].r.id : '#/records'}><b>${short.length}</b><span>${tr('confirmed with cartons missing', 'đã xác nhận nhưng thiếu thùng')}</span></a>
+      <a class=${'status-box' + (awaiting.length ? ' warn' : '')} href=${awaiting.length ? '#/r/' + awaiting[0].r.id : '#/records'}><b>${awaiting.length}</b><span>${tr('awaiting receipt: their cartons cannot be picked yet', 'chờ xác nhận nhận: chưa được lấy hàng')}</span></a>
+      <a class=${'status-box' + (short.length ? ' warn' : '')} href=${short.length ? '#/r/' + short[0].r.id : '#/records'}><b>${short.length}</b><span>${tr('confirmed with cartons missing: counted ones can be picked, missing ones stay pending', 'đã xác nhận nhưng thiếu thùng: thùng đã đếm được lấy, thùng thiếu chờ')}</span></a>
       <a class=${'status-box' + (problems.length ? ' bad' : '')} href=${problems.length ? '#/r/' + problems[0].rec.id : '#/stock'}><b>${problems.length}</b><span>${tr('unresolved stock problems', 'lỗi tồn kho chưa xử lý')}</span></a>
     </section>
 

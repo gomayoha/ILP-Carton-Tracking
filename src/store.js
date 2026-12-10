@@ -3,7 +3,7 @@
 import { useLayoutEffect, useState } from '../vendor/preact-htm.js';
 import { FIREBASE_CONFIG } from './config.js';
 import { newId, norm, num, clean, incrementDocNo, today } from './util.js';
-import { recordCartons, findCartonInRecord, split, currentStock, dependants, historyProblems, stockConflicts, validate, lockedChanges } from './model.js';
+import { recordCartons, findCartonInRecord, split, currentStock, dependants, historyProblems, stockConflicts, validate, lockedChanges, receiptHold, holdText } from './model.js';
 import { tr } from './i18n.js';
 
 // Practice mode: open the app with ?practice=1 and this device runs on its own copy, saved only in
@@ -319,6 +319,7 @@ export function saveChecks(cand, { count = false, extra = null } = {}) {
   const prev = state.records.get(cand.id);
   if (prev) errs.push(...lockedChanges(prev, cand, all));
   errs.push(...disputedTakes(prev, cand));
+  errs.push(...heldTakes(prev, cand));
   if (errs.length) return errs;
   const next = [...all.filter((r) => r.id !== cand.id), cand];
   for (const p of historyProblems(next, cand.id, all)) errs.push(p.self ? p.errors.join(' ') : tr(`${p.rec.docNo} would no longer add up: ${p.errors.join(' ')}`, `${p.rec.docNo} sẽ không còn khớp: ${p.errors.join(' ')}`));
@@ -335,7 +336,24 @@ function disputedTakes(prev, cand) {
   for (const x of cand.scans || []) {
     if (had.has(x.cid) && num(x.qty ?? x.full) <= had.get(x.cid) + 1e-9) continue;
     const d = disputed(x.cid, cand.id);
-    if (d) errs.push(tr(`Carton ${x.cid} has an unresolved stock problem on ${d.rec.docNo || d.rec.id}. It cannot go out until the office resolves that record. Remove the carton from this record.`, `Thùng ${x.cid} đang có lỗi tồn kho chưa xử lý ở ${d.rec.docNo || d.rec.id}. Không được xuất cho đến khi văn phòng xử lý phiếu đó. Hãy bỏ thùng khỏi phiếu này.`));
+    if (d) errs.push(tr(`Carton ${x.cid}: Stock dispute on ${d.rec.docNo || d.rec.id} (unresolved stock problem). It cannot go out until the office resolves that record. Remove the carton from this record.`, `Thùng ${x.cid}: Lỗi tồn kho ở ${d.rec.docNo || d.rec.id} (chưa xử lý). Không được xuất cho đến khi văn phòng xử lý phiếu đó. Hãy bỏ thùng khỏi phiếu này.`));
+  }
+  return errs;
+}
+
+// A carton still pending receipt (not counted by the warehouse it is in, see receiptHold in model.js) does not
+// move: checked on the exact record at every save, for what this record takes NEW (more than it already had),
+// so old records and their edits are not blocked.
+export function heldTakes(prev, cand) {
+  if (cand.count || cand.ret || cand.status === 'void' || !(cand.type === 'shipment' || cand.type === 'transfer')) return [];
+  const had = new Map((prev && prev.status !== 'void' ? prev.scans || [] : []).map((x) => [x.cid, num(x.qty ?? x.full)]));
+  const fresh = (cand.scans || []).filter((x) => !(had.has(x.cid) && num(x.qty ?? x.full) <= had.get(x.cid) + 1e-9));
+  if (!fresh.length) return [];
+  const stock = currentStock([...state.records.values()].filter((r) => r.id !== cand.id));
+  const errs = [];
+  for (const x of fresh) {
+    const h = receiptHold(stock.find((c) => c.cid === x.cid), (id) => state.records.get(id));
+    if (h) errs.push(tr(`Carton ${x.cid} cannot move yet: ${holdText(h)}. Remove it from this record, or confirm the receipt first.`, `Thùng ${x.cid} chưa được chuyển: ${holdText(h)}. Bỏ thùng khỏi phiếu này, hoặc xác nhận nhận hàng trước.`));
   }
   return errs;
 }
@@ -721,6 +739,8 @@ export function restoreRecord(id) {
     const cur = getRecord(id) || rec;
     const disp = disputedTakes(null, { ...cur, status: 'active' });
     if (disp.length) throw new SaveRefused([tr('Cannot restore: ', 'Không khôi phục được: ') + disp.join(' ')]);
+    const held = heldTakes(null, { ...cur, status: 'active' });
+    if (held.length) throw new SaveRefused([tr('Cannot restore: ', 'Không khôi phục được: ') + held.join(' ')]);
   };
   blocked();
   return setStatus(id, { status: 'active', voidReason: '', voidedAt: null }, 'restored', blocked);

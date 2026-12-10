@@ -384,6 +384,32 @@ export function receiptState(rec) {
   return { status: 'received', expected: expected.length, counted: expected.length - missing, missing, by: r.by || '', at: r.at || 0 };
 }
 
+// WHICH cartons are not counted on this record's receipt (Ms Ly, 10 Dec 2026: "the supplier sent only 9: the
+// warehouse has to know it when receiving, not at ship-out"). `ids` = the counted carton IDs (default: those on the
+// saved receipt; the receipt window passes what is scanned so far). Each carton as its sticker says it (number n of N,
+// item, quantity, PO), plus one line per item + unit: how many cartons, which numbers, how much.
+// → { cartons: [{ id, n, of, code, ref, desc, qty, unit, po }], items: [{ code, ref, desc, unit, cartons, qty, nos }] }
+export function missingCartons(rec, ids = (rec.receipt && rec.receipt.ids) || []) {
+  const got = new Set(ids);
+  const own = recordCartons(rec).map((c) => ({ id: c.id, n: c.n, of: c.of, code: c.code, ref: c.ref || '', desc: c.desc || '', qty: num(c.qty), unit: c.unit || 'piece', po: clean(c.po) || (rec.type === 'inbound' ? clean(rec.extRef) : '') }));
+  const scanned = (rec.scans || []).map((s) => ({ id: s.cid, n: null, of: null, code: s.code, ref: s.ref || '', desc: s.desc || '', qty: scanQty(s), unit: s.unit || 'piece', po: clean(s.po) }));
+  const cartons = [...own, ...scanned].filter((c) => !got.has(c.id));
+  const by = new Map();
+  for (const c of cartons) {
+    const k = c.code + '|' + c.unit;
+    const g = by.get(k) || { code: c.code, ref: c.ref, desc: c.desc, unit: c.unit, cartons: 0, qty: 0, list: [] };
+    g.cartons += 1; g.qty = round(g.qty + c.qty, 3); g.list.push(c.n ?? c.id);
+    by.set(k, g);
+  }
+  // Carton numbers as on the stickers, runs shortened: 3, 7–9. Scanned cartons (no number on this record) by ID.
+  const nos = (list) => {
+    const n = list.filter((x) => typeof x === 'number').sort((a, b) => a - b), out = [];
+    for (let i = 0; i < n.length; i++) { let j = i; while (j + 1 < n.length && n[j + 1] === n[j] + 1) j++; out.push(j > i + 1 ? `${n[i]}–${n[j]}` : j === i + 1 ? `${n[i]}, ${n[j]}` : `${n[i]}`); i = j; }
+    return [...out, ...list.filter((x) => typeof x !== 'number')].join(', ');
+  };
+  return { cartons, items: [...by.values()].map(({ list, ...g }) => ({ ...g, nos: nos(list) })) };
+}
+
 // ── Excel export rows ───────────────────────────────────────────────────────
 // Two layouts exist in the stock workbooks today:
 //   'print'   → STOCK REPORT Print, sheet "PRINT"
@@ -744,7 +770,7 @@ export const recOrder = (a, b) => (a.date || '').localeCompare(b.date || '') || 
 // onProblem: called for every scan that took something that was not there when it happened (two phones
 // using the same carton offline, review #4): { rec, cid, why: 'gone' | 'otherWh' | 'tooMuch' | 'used', by }.
 export function currentStock(records, { withUsed = false, onProblem = null } = {}) {
-  const { now, owed } = replayStock(records, { onProblem, make: (c, r) => ({ cid: c.id, code: c.code, ref: c.ref || '', desc: c.desc || '', unit: c.unit, qty: c.qty, wh: r.toWh, loc: normLoc(c.location), date: r.date, inDate: c.stockInDate || r.date, recId: r.id }) });
+  const { now, owed } = replayStock(records, { onProblem, make: (c, r) => ({ cid: c.id, code: c.code, ref: c.ref || '', desc: c.desc || '', unit: c.unit, qty: c.qty, wh: r.toWh, loc: normLoc(c.location), date: r.date, inDate: c.stockInDate || r.date, recId: r.id , arr: r.id }) });
   const out = withUsed ? [...now.values()] : [...now.values()].filter((c) => !c.used);
   // What is still out at Production per GR (cid|warehouse → { GR: qty }): returnRoom reads it from here, so the
   // check while scanning / saving and the stock replay use the same numbers (review N17).
@@ -817,7 +843,11 @@ function replayStock(records, { onProblem = null, make, onGone = null, onMove = 
         if (why) { if (onMove && !(typedQ && !(num(s.qty) > 0))) onMove({ rec: r, i, cid: s.cid, tried, accepted: 0, why }); continue; }
       }
       if (!c) continue;
+      const before = c.wh, wasUsed = !!c.used;
       const res = moveCarton(c, r, s);
+      // `arr` = the record that brought the carton into the warehouse it is in now (its receipt decides whether
+      // it may be picked, see receiptHold). Leftovers back from Production need no receipt.
+      if ('arr' in c && res !== 'gone' && res !== 'skip' && r.type === 'transfer' && !r.issue && c.wh === r.toWh && (before !== r.toWh || wasUsed)) c.arr = r.ret ? '' : r.id;
       if (res === 'gone') { now.delete(s.cid); left.set(s.cid, r); if (onGone) onGone(c, r); }
       else if (res !== 'skip' && (r.type === 'putaway' || (r.type === 'transfer' && c.wh === r.toWh))) c.date = r.date;
     }
@@ -1298,6 +1328,46 @@ export function docPO(text) {
   return m ? (m[1] || m[0]) : '';
 }
 
+// ── Which cartons may move (availability) ───────────────────────────────────
+// Default rule (9 Dec 2026, until the warehouse asks for another one): a carton may be picked, transferred,
+// given to Production or shipped only when the warehouse it is in has CONFIRMED it, i.e. counted it on the
+// receipt of the record that brought it there (production handoff, supplier receipt, transfer). 10 expected,
+// 9 counted → those 9 can move, the 10th stays pending until a recount finds it. A receipt this phone sent but
+// the server has not accepted yet does not count. Not pending: labelled existing stock (opening), leftovers back
+// from Production, raw materials given out (the scan is the handover). Cartons with an unresolved stock problem
+// are refused separately (disputed). Applies to NEW movements only: old records and the Excel stay as they are.
+// `entry` = a currentStock() entry, `recOf(id)` → record. Returns null (free to move) or { why, rec }.
+export function receiptHold(entry, recOf) {
+  const a = entry && entry.arr ? recOf(entry.arr) : null;
+  if (!a || a.status === 'void' || !hasReceipt(a) || a.opening) return null;
+  if (!a.receipt) return { why: 'awaiting', rec: a };
+  if (a._pending) return { why: 'serverWait', rec: a };
+  if (!(a.receipt.ids || []).includes(entry.cid)) return { why: 'notCounted', rec: a };
+  return null;
+}
+// Stock split into what may move now (`ok`), what is pending receipt (`held`) and what has an unresolved stock
+// problem (`disputed`, the red banner: "Stock dispute"). Only `ok` is ever planned or suggested for picking, on the
+// phone, the printed pick list and its Excel, the same cartons Save accepts (ChatGPT reply to file 30: a counted
+// carton with a stock dispute was still suggested, then refused at save). A carton both pending and disputed counts
+// as disputed (the office must act). `problems` = stockConflicts(records) when the caller already has it;
+// `exceptId` = the record being filled in (its own problems do not block it, same as disputed() in store.js).
+export function splitAvailable(stock, records, { problems, exceptId = '' } = {}) {
+  const recs = [...records];
+  const by = new Map(recs.map((r) => [r.id, r]));
+  const bad = new Set((problems || stockConflicts(recs)).filter((x) => x.cid && x.rec && x.rec.id !== exceptId).map((x) => x.cid));
+  const ok = [], held = [], disputed = [];
+  for (const c of stock) (bad.has(c.cid) ? disputed : receiptHold(c, (id) => by.get(id)) ? held : ok).push(c);
+  return { ok, held, disputed };
+}
+export function holdText(h) {
+  const d = h.rec.docNo || h.rec.id;
+  return {
+    awaiting: tr(`not received yet: ${d} is waiting for the warehouse to confirm its receipt (scan the cartons on arrival)`, `chưa nhận: ${d} đang chờ kho xác nhận nhận hàng (quét thùng khi hàng đến)`),
+    serverWait: tr(`the receipt of ${d} is still waiting for the server`, `xác nhận nhận hàng của ${d} vẫn đang chờ máy chủ`),
+    notCounted: tr(`not counted on the receipt of ${d}: it stays pending until a recount on ${d} finds it`, `chưa đếm khi nhận ${d}: chờ đến khi đếm lại trên ${d} tìm thấy`),
+  }[h.why] || '';
+}
+
 // ── Pick suggestion (FIFO) ──────────────────────────────────────────────────
 // For an item on the pick list: what is in stock in the warehouse, and which locations to pick from,
 // oldest stock first, until the asked quantity is covered.
@@ -1324,7 +1394,9 @@ export function pickSuggest(stock, wh, code, need) {
 // list, which shelf to take it from (oldest stock first) and how many cartons there. One row per
 // item + shelf, each item's rows oldest stock-in date first (FIFO). Items without enough stock get
 // a "short" row. `stock` is currentStock(), which already leaves out cartons scanned on saved shipments.
-export function pickPlan(rec, stock) {
+// `held` (optional): cartons in stock but pending receipt (splitAvailable); a short item says how much of it waits.
+// `disputed` (optional): cartons with an unresolved stock problem; never planned, a short item says how much of it.
+export function pickPlan(rec, stock, held = [], disputed = []) {
   const pp = pickProgress(rec);
   const scanned = new Set((rec.scans || []).map((x) => x.cid));
   const rows = [];
@@ -1346,7 +1418,9 @@ export function pickPlan(rec, stock) {
       left = round(left - take, 3);
     }
     rows.push(...byLoc.values());
-    if (left > 0) short.push({ code: p.code, ref: p.ref || '', desc: p.desc || '', need: round(num(p.qty) - num(p.gotQty), 3), onHand, missing: left });
+    const sum = (list) => round(list.filter((c) => c.code === p.code && (!rec.fromWh || c.wh === rec.fromWh) && !scanned.has(c.cid)).reduce((a, c) => a + num(c.qty), 0), 3);
+    const waiting = sum(held), dispute = sum(disputed);
+    if (left > 0) short.push({ code: p.code, ref: p.ref || '', desc: p.desc || '', need: round(num(p.qty) - num(p.gotQty), 3), onHand, missing: left, ...(waiting ? { waiting } : {}), ...(dispute ? { dispute } : {}) });
   }
   // FIFO shown on paper (Ms Ly, 2 Dec 2026): each item together, oldest stock-in date first, then shelf.
   rows.sort((a, b) => a.code.localeCompare(b.code) || String(a.inDate).localeCompare(String(b.inDate)) || locCompare(a.loc, b.loc));

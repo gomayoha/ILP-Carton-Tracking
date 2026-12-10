@@ -5,7 +5,7 @@ import { tr } from '../i18n.js';
 import { useStore, getRecord, findCarton, voidRecord, restoreRecord, recordsUsingCartonsOf, statusBlockers, markPrinted, toast, docNoTaken, confirmReceipt, clearReceipt, newOpKey } from '../store.js';
 import { Icon, Btn, Chip, PageHead, Confirm, Empty, Modal, Field, Input } from '../components.js';
 import { CountResult, editDraft } from './record-form.js';
-import { typeName, totals, recordCartons, scanGroups, notation, unitLabel, fmtWO, packingRows, movementBlocks, warehouse, hasReceipt, receiptState, expectedCartonIds, pickProgress, supplierStickerRows, supplierEmail, currentStock, qtyText, movementExceptions, repackProblems } from '../model.js';
+import { typeName, totals, recordCartons, scanGroups, notation, unitLabel, fmtWO, packingRows, movementBlocks, warehouse, hasReceipt, receiptState, expectedCartonIds, pickProgress, supplierStickerRows, supplierEmail, currentStock, qtyText, movementExceptions, repackProblems, missingCartons } from '../model.js';
 import { fmtDate, fmtDateTime, fmtNum, fmtDec, num, toTSV, copyText, go } from '../util.js';
 import { printChangedLabels, printLabels, printSlip, printPackingList, printPickList, pickListData, labelHTML, printSupplierPack } from '../print.js';
 import { parseScan } from '../qr.js';
@@ -14,6 +14,15 @@ import { downloadQrIn, downloadPackingList, downloadStockRows, downloadLabelList
 
 function LabelPreview({ rec, carton, device }) {
   return html`<div class="label-preview" dangerouslySetInnerHTML=${{ __html: labelHTML(carton, rec, device.labelPreset, { qrMode: device.qrMode, showLogo: device.showLogo }) }}></div>`;
+}
+
+// WHICH cartons are not counted (Ms Ly, 10 Dec 2026): one line per item, the carton numbers as on the stickers and
+// the quantity. In the receipt window it is live ("Not scanned yet"); on the record page after the receipt ("Missing").
+function MissingList({ rec, ids, title, kind = 'warn' }) {
+  const { items, cartons } = missingCartons(rec, ids);
+  if (!cartons.length) return null;
+  return html`<div class=${'banner ' + kind + ' missing-list'}><${Icon} name="alert" /><div><b>${title}: ${cartons.length} ${tr('carton(s)', 'thùng')}</b>
+    <ul>${items.map((g) => html`<li><b class="mono">${g.code}</b>${g.ref ? ' · ' + g.ref : ''}${g.desc ? ' · ' + g.desc : ''} — ${g.cartons} ${tr('carton(s)', 'thùng')} · ${qtyText({ [g.unit]: g.qty })}<br /><small>${tr('Carton no.', 'Thùng số')} ${g.nos}</small></li>`)}</ul></div></div>`;
 }
 
 // The receiving warehouse counts the cartons against the slip. Scan each label, or tick "all received".
@@ -71,7 +80,7 @@ function ReceiptModal({ rec, onClose }) {
     }
     setBusy(false); busyRef.current = false;
     try { localStorage.removeItem(keep); } catch {}
-    toast(missing ? tr(`Receipt confirmed — ${missing} carton(s) not counted.`, `Đã xác nhận — còn ${missing} thùng chưa đếm.`) : tr('Receipt confirmed.', 'Đã xác nhận nhận hàng.'), missing ? 'warn' : 'ok');
+    toast(missing ? tr(`Receipt confirmed — ${missing} carton(s) missing. The list is on the record.`, `Đã xác nhận — thiếu ${missing} thùng. Danh sách có trên chứng từ.`) : tr('Receipt confirmed.', 'Đã xác nhận nhận hàng.'), missing ? 'warn' : 'ok');
     onClose();
   };
   return html`<${Modal} title=${tr('Confirm receipt', 'Xác nhận nhận hàng')} onClose=${onClose} wide footer=${html`<span class="muted">${busy ? tr('Saving… waiting for the server to accept it', 'Đang lưu… chờ máy chủ chấp nhận') : html`${ids.size} / ${expected.length} ${tr('cartons counted', 'thùng đã đếm')}`}</span><${Btn} onClick=${onClose} disabled=${busy}>${tr('Cancel', 'Hủy')}</${Btn}><${Btn} kind="primary" icon="check" onClick=${confirm} disabled=${busy}>${busy ? tr('Saving…', 'Đang lưu…') : tr('Confirm receipt', 'Xác nhận')}</${Btn}>`}>
@@ -83,6 +92,8 @@ function ReceiptModal({ rec, onClose }) {
       <${Scanner} onCode=${onCode} compact />
       <ul class="scan-log">${log.length ? log.map((l) => html`<li class=${l.kind}><${Icon} name=${l.kind === 'good' ? 'check' : 'alert'} />${l.msg}</li>`) : html`<li class="muted">${tr('Scan each carton you receive. Cartons not scanned are reported as missing.', 'Quét từng thùng nhận được. Thùng chưa quét sẽ được ghi là thiếu.')}</li>`}</ul>
     </div>
+    ${ids.size > 0 && !bulk ? html`<${MissingList} rec=${rec} ids=${[...ids]} kind="info" title=${tr('Not scanned yet', 'Chưa quét')} />` : ''}
+    ${ids.size === expected.length && expected.length > 0 && !bulk ? html`<p class="pick-ok"><${Icon} name="check" /> ${tr('All cartons scanned: complete.', 'Đã quét đủ tất cả thùng: hàng đủ.')}</p>` : ''}
     ${bulk
       ? html`<p class="bad-text small"><b>${tr('All marked as received WITHOUT scanning.', 'Đã đánh dấu nhận đủ KHÔNG quét.')}</b> ${tr('This is recorded on the receipt. Write the reason in the note.', 'Điều này được ghi lại. Hãy ghi lý do vào ghi chú.')}</p>`
       : html`<${Btn} small disabled=${busy} onClick=${() => { const n = new Set(expected); idsRef.current = n; setIds(n); store_(n, { bulk: true }); setBulk(true); }}>${tr('Mark all received without scanning (needs a reason)', 'Đánh dấu nhận đủ không quét (cần lý do)')}</${Btn}>`}
@@ -159,10 +170,13 @@ export function RecordView({ id }) {
   const copyStock = async () => {
     // Accepted quantities from the whole history (ChatGPT round 6, N23): what the stock screen counts.
     const blocks = stockRows([rec], s.settings, { all: [...s.records.values()] });
+    const nc = blocks.exceptions.length;
+    const notCounted = nc ? ' ' + tr(`${nc} scan(s) / line(s) NOT counted: see "Stock rows .xlsx" → sheet "Not counted".`, `${nc} lần quét / dòng KHÔNG được tính: xem "Dòng stock .xlsx" → sheet "Not counted".`) : '';
+    // No row to copy: the clipboard is left as it was, so an old copy is never pasted as this record (ChatGPT file 26, N30).
+    if (!blocks.some((b) => b.rows.length)) return toast(tr('0 rows copied.', 'Đã sao chép 0 dòng.') + (notCounted || ' ' + tr('This record has no stock rows.', 'Chứng từ này không có dòng stock.')), nc ? 'warn' : 'bad', nc ? 12000 : 4000);
     const text = blocks.map((b) => toTSV(b.rows)).join('\r\n');
     const ok = await copyText(text);
-    const nc = blocks.exceptions.length;
-    toast(ok ? tr('Rows copied — paste into the stock report sheet (click the first empty cell in column A).', 'Đã sao chép — dán vào sheet stock report (bấm ô trống đầu tiên ở cột A).') + (nc ? ' ' + tr(`${nc} scan(s) / line(s) were NOT counted (see the red notes below).`, `${nc} lần quét / dòng KHÔNG được tính (xem ghi chú màu đỏ bên dưới).`) : '') : tr('Could not copy', 'Không sao chép được'), ok ? (nc ? 'warn' : 'ok') : 'bad', nc ? 9000 : 5000);
+    toast(ok ? tr('Rows copied — paste into the stock report sheet (click the first empty cell in column A).', 'Đã sao chép — dán vào sheet stock report (bấm ô trống đầu tiên ở cột A).') + notCounted : tr('Could not copy', 'Không sao chép được'), ok ? (nc ? 'warn' : 'ok') : 'bad', nc ? 12000 : 5000);
   };
   const toggle = (cid) => setSelected((prev) => { const n = new Set(prev); n.has(cid) ? n.delete(cid) : n.add(cid); return n; });
 
@@ -196,7 +210,9 @@ export function RecordView({ id }) {
           : isOpen ? '' : html`<${Chip} kind="info" icon="inbox">${tr('Awaiting warehouse receipt', 'Chờ kho xác nhận')}</${Chip}>`)}
         ${dupe && html`<${Chip} kind="warn" icon="alert">${tr('Duplicate number', 'Trùng số')}</${Chip}>`}`} />
 
-    ${rc && rc.status === 'received' && html`<div class=${'banner ' + (rc.missing ? 'warn' : 'info')}><${Icon} name="check" /><div>${tr('Received by', 'Người nhận')} <b>${rc.by}</b> · ${fmtDateTime(rc.at)} — ${rc.counted} / ${rc.expected} ${tr('cartons counted', 'thùng đã đếm')}${rc.missing ? '. ' + tr('Missing cartons need a follow-up with production.', 'Thùng thiếu cần làm rõ với bộ phận sản xuất.') : ''}${rec.receipt?.markedAll ? html` · <b>${tr('marked without scanning', 'đánh dấu không quét')}</b>` : ''}${rec.receipt?.note ? ' · ' + rec.receipt.note : ''} ${rec._pending ? html` · <b>${tr('not confirmed by the server yet', 'máy chủ chưa xác nhận')}</b>` : ''} <button class="link small" onClick=${async () => { if (s.mode === 'cloud') toast(tr('Saving… waiting for the server to accept it', 'Đang lưu… chờ máy chủ chấp nhận'), 'ok', 20000); try { await clearReceipt(rec.id); toast(tr('Receipt undone.', 'Đã hủy xác nhận.')); } catch (e) { toast(e.message || String(e), 'bad', 10000); } }}>${tr('Undo receipt', 'Hủy xác nhận')}</button></div></div>`}
+    ${rec._pending && !(rc && rc.status === 'received') && html`<div class="banner warn"><${Icon} name="alert" /><div><b>${tr('A change from this phone is still waiting for the server', 'Một thay đổi từ máy này vẫn đang chờ máy chủ')}</b> ${tr('(e.g. an undone receipt). It is NOT done until the server answers; this page updates by itself.', '(vd: hủy xác nhận nhận hàng). CHƯA xong cho đến khi máy chủ trả lời; trang này tự cập nhật.')}</div></div>`}
+    ${rc && rc.status === 'received' && html`<div class=${'banner ' + (rc.missing ? 'warn' : 'info')}><${Icon} name="check" /><div>${tr('Received by', 'Người nhận')} <b>${rc.by}</b> · ${fmtDateTime(rc.at)} — ${rc.counted} / ${rc.expected} ${tr('cartons counted', 'thùng đã đếm')}${rc.missing ? '. ' + (rec.type === 'inbound' ? tr('Missing cartons need a follow-up with the supplier.', 'Thùng thiếu cần làm rõ với nhà cung cấp.') : rec.type === 'transfer' ? tr(`Missing cartons need a follow-up with ${rec.fromWh || 'the sending warehouse'}.`, `Thùng thiếu cần làm rõ với kho ${rec.fromWh || 'gửi'}.`) : tr('Missing cartons need a follow-up with production.', 'Thùng thiếu cần làm rõ với bộ phận sản xuất.')) + ' ' + tr('The counted cartons can be picked; the missing ones stay pending until a recount finds them.', 'Thùng đã đếm được lấy hàng; thùng thiếu chờ đến khi đếm lại tìm thấy.') : ''}${rec.receipt?.markedAll ? html` · <b>${tr('marked without scanning', 'đánh dấu không quét')}</b>` : ''}${rec.receipt?.note ? ' · ' + rec.receipt.note : ''} ${rec._pending ? html` · <b>${tr('not confirmed by the server yet', 'máy chủ chưa xác nhận')}</b>` : ''} <button class="link small" onClick=${async () => { if (s.mode === 'cloud') toast(tr('Saving… waiting for the server to accept it', 'Đang lưu… chờ máy chủ chấp nhận'), 'ok', 20000); try { await clearReceipt(rec.id); toast(tr('Receipt undone.', 'Đã hủy xác nhận.')); } catch (e) { toast(e.message || String(e), 'bad', 10000); } }}>${tr('Undo receipt', 'Hủy xác nhận')}</button></div></div>`}
+    ${rc && rc.status === 'received' && rc.missing > 0 && !rec.receipt?.markedAll && html`<${MissingList} rec=${rec} title=${isOpen ? tr('Not found on the shelves', 'Không thấy trên kệ') : tr('Missing cartons', 'Thùng thiếu')} />`}
     ${rec.count && rec.countResult && html`<${CountResult} res=${rec.countResult} />`}
     ${(() => { const d = editDraft(rec.id); return d && html`<div class="banner warn"><${Icon} name="edit" /><div><b>${tr('Unsaved changes on this phone', 'Thay đổi chưa lưu trên máy này')}</b> (${fmtDateTime(d.at)}) — ${tr('they are NOT in the shared database yet.', 'các thay đổi này CHƯA có trong cơ sở dữ liệu chung.')} <a class="link" href=${'#/r/' + rec.id + '/edit'}>${tr('Open them and save', 'Mở và lưu')}</a></div></div>`; })()}
     ${voided && html`<div class="banner bad"><${Icon} name="ban" /><div><b>${tr('Voided', 'Đã hủy')}</b> ${rec.voidedAt ? fmtDateTime(rec.voidedAt) : ''} — ${rec.voidReason}. ${tr('Its labels will show as voided when scanned.', 'Nhãn của chứng từ này sẽ báo đã hủy khi quét.')}</div></div>`}
@@ -204,6 +220,7 @@ export function RecordView({ id }) {
     <div class="toolbar">
       ${changed.length > 0 && html`<${Btn} kind="primary" icon="printer" onClick=${() => printChangedLabels(changed, s.device)}>${tr(`Print new stickers (${changed.length}, quantity changed)`, `In lại nhãn (${changed.length}, số lượng đã đổi)`)}</${Btn}>`}
       ${rec.ret && !voided && html`<a class="btn secondary" href="#/new/putaway"><${Icon} name="shelf" /><span>${tr('Put them on a shelf', 'Xếp lên kệ')}</span></a>`}
+      ${rc && rc.status === 'received' && !rec._pending && !isOpen && !voided && html`<a class="btn secondary" href="#/new/putaway"><${Icon} name="shelf" /><span>${tr('Next: put the cartons on a shelf', 'Tiếp theo: xếp thùng lên kệ')}</span></a>`}
       ${isOpen && !voided && html`<a class="btn primary" href="#/new/count"><${Icon} name="scan" /><span>${tr('Check a shelf (stock count)', 'Kiểm tra kệ (kiểm kê)')}</span></a>`}
       ${rc && !voided && !isOpen && html`<${Btn} kind=${rc.status === 'received' ? '' : 'primary'} icon="scan" onClick=${() => setConfirm('receipt')}>${rc.status === 'received' ? tr('Recount / edit receipt', 'Đếm lại / sửa xác nhận') : tr('Confirm receipt (warehouse)', 'Xác nhận nhận hàng (kho)')}</${Btn}>`}
       ${isIn && !isOpen && cartons.length > 0 && !voided && html`<${Btn} kind=${rc && rc.status === 'received' ? '' : 'primary'} icon="upload" onClick=${() => setConfirm('supplier')}>${tr('Stickers for the supplier', 'Nhãn gửi nhà cung cấp')}</${Btn}>`}

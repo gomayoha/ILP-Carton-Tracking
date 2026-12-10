@@ -15,11 +15,12 @@
 <p>Open this page from the local server (e.g. http://127.0.0.1:8765/tests/run.html). Every line should be green.</p>
 <div id="out"></div>
 <script type="module">
-  import { lockedChanges, movementExceptions, split, notation, packingRows, totals, movementBlocks, recordCartons, fmtWO, validate, handNotation, perCartonNotation, receiptState, hasReceipt, scanGroups, packingListLines, cartonPallet, excelDate, pickFromLines, pickProgress, currentStock, stockByLocation, rackOf, locLabel, cartonLedger, stockDataRows, STOCK_DATA_HEADER, textToLines, linesToTable, docNum, parseDims, docPO, pickSuggest, pickPlan, docSupplier, docNumber, qrInRows, STOCK_IN_HEADER, looseLines, closestCode, supplierStickerRows, supplierEmail, shelfCount, expandLocs, locParts, openingSort, openingChecks, recKind, moveCarton, shelvesAlreadyStocked, qtyText, mergeUnits, scanDecision, returnRoom, UNITS, dependants, checkScans, historyProblems, stockConflicts, recheckRecord, scanIssues, repackBalance, repackProblems } from '../src/model.js';
+  import { lockedChanges, movementExceptions, split, notation, packingRows, totals, movementBlocks, recordCartons, fmtWO, validate, handNotation, perCartonNotation, receiptState, hasReceipt, scanGroups, packingListLines, cartonPallet, excelDate, pickFromLines, pickProgress, currentStock, stockByLocation, rackOf, locLabel, cartonLedger, stockDataRows, STOCK_DATA_HEADER, textToLines, linesToTable, docNum, parseDims, docPO, pickSuggest, pickPlan, docSupplier, docNumber, qrInRows, STOCK_IN_HEADER, looseLines, closestCode, supplierStickerRows, supplierEmail, shelfCount, expandLocs, locParts, openingSort, openingChecks, recKind, moveCarton, shelvesAlreadyStocked, qtyText, mergeUnits, scanDecision, returnRoom, UNITS, dependants, checkScans, historyProblems, stockConflicts, recheckRecord, scanIssues, repackBalance, repackProblems, receiptHold, splitAvailable, missingCartons } from '../src/model.js';
   import { incrementDocNo, norm, num } from '../src/util.js';
   import { parseScan, cartonPayload, locationPayload } from '../src/qr.js';
   import { DEFAULT_SETTINGS, state as store, saveRecord, saveChecks, statusBlockers, voidRecord, deleteRecord, conflicts, __testBackend, lockCheck, __lockDelay, __testReceive, postingTries, restoreRecord, confirmReceipt, clearReceipt, RECEIPT_WAIT, disputed } from '../src/store.js';
   import { sampleRecords, historicalExamples, DEMO_FIRST } from '../src/sample.js';
+  import { __testListen } from '../src/db/firebase.js';
 
   const out = document.getElementById('out');
   let failed = 0, passed = 0;
@@ -485,7 +486,7 @@
 
   {
     // ── ChatGPT round 3 counterexamples (synthetic: receipt ABCDEFGH, 1 Jan, 100 pcs of X in PACK) ──
-    const X = { id: 'ABCDEFGH', type: 'inbound', toWh: 'PACK', supplier: 'S', docNo: 'RC1', date: '2026-01-01', createdAt: 1, status: 'active', lines: [{ ln: 1, code: 'X', qty: 100, ppc: 100, unit: 'piece', location: 'A0101' }] };
+    const X = { id: 'ABCDEFGH', type: 'inbound', toWh: 'PACK', supplier: 'S', docNo: 'RC1', date: '2026-01-01', createdAt: 1, status: 'active', lines: [{ ln: 1, code: 'X', qty: 100, ppc: 100, unit: 'piece', location: 'A0101' }], receipt: { by: 'T', at: 1, ids: ['ABCDEFGH-1-1'] } };
     const XC = 'ABCDEFGH-1-1';
     const issX = { id: 'R3ISS001', type: 'transfer', issue: true, reqNo: 'GR1', docNo: 'IS1', fromWh: 'PACK', toWh: 'PRO', date: '2026-01-02', createdAt: 2, status: 'active', scans: [{ cid: XC, code: 'X', unit: 'piece', qty: 30, full: 100, from: 'ABCDEFGH' }] };
     const retX = (gr, extra = {}) => ({ id: 'R3RET001', type: 'transfer', ret: true, reqNo: gr, docNo: 'RT1', fromWh: 'PRO', toWh: 'PACK', date: '2026-01-03', createdAt: 3, status: 'active', scans: [{ cid: XC, code: 'X', unit: 'piece', qty: 30, full: 30, onShelf: true, from: 'ABCDEFGH' }], ...extra });
@@ -719,7 +720,11 @@
     const A = 'ABCD1234-1-1', B = 'ABCD1234-1-2';
     const ship = (id, cid, q, date = '2026-01-02') => ({ id, docNo: id, type: 'shipment', customer: 'C', fromWh: 'PACK', date, status: 'active', lines: [], scans: [{ cid, code: 'X', unit: 'piece', qty: q, full: 100, from: 'ABCD1234' }] });
     const save = (r) => saveRecord(r, 'created', { check: (c) => saveChecks(c) });
-    const start = async () => { const sv = mkServer(); __testBackend(sv); store.records = new Map(); await save(RC); return sv; };
+    // The cartons of RC were counted in by the warehouse (receipt confirmed), so they may move (9 Dec 2026 rule).
+    // start({ bare: true }) = RC still awaiting its receipt (the receipt tests start from there).
+    const start = async ({ bare = false } = {}) => { const sv = mkServer(); __testBackend(sv); store.records = new Map(); await save(RC);
+      if (!bare) { const r = { ...sv.docs.get(RC.id), receipt: { by: 'T', at: 1, ids: [A, B], key: 'pre' } }; sv.docs.set(RC.id, r); store.records.set(RC.id, structuredClone(r)); }
+      return sv; };
 
     // 1. Two connected phones each ship 70 of carton A (100): the other phone is accepted first
     let sv = await start();
@@ -861,7 +866,7 @@
     eq('R6 N24: same operation ID, different content (typed more after an unconfirmed save) → refused, says the newer changes are NOT saved', [/NOT saved/.test(e24c || ''), sv.docs.has('R6SHP026'), sv.heads.get('PACK')], [true, false, 2]);
 
     // N25: a receipt is shown as confirmed only when the server has it
-    sv = await start();
+    sv = await start({ bare: true });
     RECEIPT_WAIT.ms = 150;
     let release;
     sv.patchRecord = () => new Promise((ok) => { release = ok; });
@@ -872,7 +877,7 @@
     sv.patchRecord = () => new Promise(() => {});
     const e25 = await tryErrA(() => clearReceipt(RC.id));
     eq('R6 N25: undo with no answer → "not confirmed", the receipt stays as it was', [/not confirmed this yet/.test(e25 || ''), !!store.records.get(RC.id).receipt], [true, true]);
-    sv = await start();
+    sv = await start({ bare: true });
     sv.patchRecord = async () => { throw Object.assign(new Error('denied'), { code: 'permission-denied' }); };
     const e25b = await tryErrA(() => confirmReceipt(RC.id, { by: 'Tester', ids: [A, B], note: '' }));
     eq('R6 N25: server refuses → refusal shown, nothing marked received (the scans stay in the phone draft)', [/refused/.test(e25b || ''), !!store.records.get(RC.id).receipt], [true, false]);
@@ -966,7 +971,7 @@
       await save(ship('R7SHP070', A, 70));
       eq('R7 N19 app: 31 more from the 30 left → refused', /31 taken but only 30/.test((await tryErrA(() => save(ship('R7SHP031', A, 31, '2026-01-03')))) || ''), true);
       eq('R7 N19 app control: exactly 30 → saved', await tryErrA(() => save(ship('R7SHP030', A, 30, '2026-01-03'))), null);
-      const legacySetup = () => { const db = mkServer(); __testBackend(db); store.records = new Map(); db.docs.set(RC.id, structuredClone(RC)); db.deliver(RC.id); db.docs.set('R7LEG001', ship('R7LEG001', A, 70)); return db; };
+      const legacySetup = () => { const db = mkServer(); __testBackend(db); store.records = new Map(); db.docs.set(RC.id, { ...structuredClone(RC), receipt: { by: 'T', at: 1, ids: [A, B], key: 'pre' } }); db.deliver(RC.id); db.docs.set('R7LEG001', ship('R7LEG001', A, 70)); return db; };
       sv = legacySetup();
       const e20 = await tryErrA(() => save(ship('R7NEW001', A, 70, '2026-01-04')));
       eq('R7 N20: an old unnumbered shipment of 70 the phone never received → fetched before posting, 70 more refused', [/70 taken but only 30/.test(e20 || ''), sv.docs.has('R7NEW001'), sv.idFetches, stockConflicts([...sv.docs.values()]).length], [true, false, 1, 0]);
@@ -992,7 +997,7 @@
       eq('R7 N23: same carton twice (70 + 70) in one old record → stock 100 and export 100; scan 2 counted 30', [currentStock(all23).reduce((n, c) => n + c.qty, 0), XL7.stockRows(all23, DEFAULT_SETTINGS)[0].rows.reduce((n, r) => n + r[3], 0), movementExceptions(all23).map((m) => [m.i, m.tried, m.accepted])], [100, 100, [[1, 70, 30]]]);
 
       // N25: one intent = one receipt; a recount is separate
-      sv = await start();
+      sv = await start({ bare: true });
       RECEIPT_WAIT.ms = 15;
       let sends = 0;
       sv.patchRecord = async (id, fields, { push }) => { const n = ++sends; if (n === 1) await new Promise((ok) => setTimeout(ok, 30)); const rec = sv.docs.get(id); sv.docs.set(id, { ...rec, ...fields, rev: rec.rev + 1, history: [...rec.history, push] }); sv.deliver(id); };
@@ -1060,7 +1065,7 @@
       eq('R8 N16: pick 20 kept, linked repack of 60 more (80 > 20) → refused', [!!e16b, sv.docs.get('R8PCK001').scans.length], [true, 1]);
 
       // N25: a receipt retry is the same request only when the count is the same
-      sv = await start();
+      sv = await start({ bare: true });
       const wait8 = RECEIPT_WAIT.ms; RECEIPT_WAIT.ms = 15;
       // The server answers only when the test opens the gate (no timing races, also in a background tab).
       let sent8 = 0, open8, gate8 = new Promise((r) => { open8 = r; });
@@ -1085,7 +1090,7 @@
         // The phone shows its own change at once (marked _pending); the server answers only when the test says so.
         const pendingServer = (sv) => { let n = 0, answer; sv.patchRecord = (id, fields, { push }) => { n++; __testReceive([{ id, data: { ...structuredClone(sv.docs.get(id)), ...fields, _pending: true } }]); return new Promise((ok, no) => { answer = { ok: () => { const rec = sv.docs.get(id); sv.docs.set(id, { ...rec, ...fields, history: [...(rec.history || []), push] }); sv.deliver(id); ok(); }, no: () => { sv.deliver(id); no(Object.assign(new Error('permission-denied'), { code: 'permission-denied' })); } }; }); }; return { sends: () => n, answer: () => answer }; };
         // (a) late refusal
-        let sv9 = await start(); let ps = pendingServer(sv9);
+        let sv9 = await start({ bare: true }); let ps = pendingServer(sv9);
         const cnt9 = () => confirmReceipt(RC.id, { by: 'T', ids: [A], note: '', key: 'k9-a' });
         const a1 = await tryErrA(cnt9), a2 = await tryErrA(cnt9);
         eq('R9 N25: own pending copy on the phone, no server answer → first AND retry not confirmed, sent once, server has nothing', [!!a1, !!a2, ps.sends(), !!sv9.docs.get(RC.id).receipt], [true, true, 1, false]);
@@ -1094,7 +1099,7 @@
         sv9.patchRecord = async (id, fields, { push }) => { const rec = sv9.docs.get(id); sv9.docs.set(id, { ...rec, ...fields, history: [...(rec.history || []), push] }); sv9.deliver(id); };
         eq('R9 N25: confirming again after the refusal → sent and confirmed', [await tryErrA(cnt9), !!sv9.docs.get(RC.id).receipt], [null, true]);
         // (b) late success
-        sv9 = await start(); ps = pendingServer(sv9);
+        sv9 = await start({ bare: true }); ps = pendingServer(sv9);
         const cntb = () => confirmReceipt(RC.id, { by: 'T', ids: [A], note: '', key: 'k9-b' });
         const b1 = await tryErrA(cntb);
         ps.answer().ok(); await tick(); await tick();
@@ -1114,6 +1119,61 @@
         eq('R9 N25: undo — own pending copy, no answer → first AND retry not confirmed, the server keeps the receipt', [!!d1, !!d2, ps.sends(), !!sv9.docs.get(RC.id).receipt], [true, true, 1, true]);
         ps.answer().no(); await tick(); await tick();
         eq('R9 N25: undo refused by the server → the phone shows the receipt again', [!!store.records.get(RC.id).receipt], [true]);
+
+        // File 26, N25: the app is closed while a receipt / undo is still on its way, then opened again. The REAL
+        // record loading of db/firebase.js runs against a fake Firestore whose cache holds that pending change.
+        const fdoc = (id, data, pending, fromCache = false) => ({ id, data: () => structuredClone(data), exists: () => true, metadata: { hasPendingWrites: pending, fromCache } });
+        const fakeFs = (cached) => {
+          const watches = [], queries = [];
+          return { watches, queries, collection: (db, n) => ({ n }), query: (c) => c, where: () => ({}), doc: (db, n, id) => ({ n, id }),
+            getDocsFromCache: async () => ({ forEach: (fn) => cached.forEach(fn) }),
+            onSnapshot: (ref, opts, next) => { const w = { ref, next, stopped: false }; (ref.id ? watches : queries).push(w); return () => { w.stopped = true; }; } };
+        };
+        const reopen = async (cachedRec) => { const f = fakeFs([fdoc(RC.id, cachedRec, true, true)]); await __testListen(f, { onStatus() {} })('records', __testReceive, false); return f; };
+        const plainSend = (sv) => { let n = 0; sv.patchRecord = async (id, fields, { push }) => { n++; const rec = sv.docs.get(id); sv.docs.set(id, { ...rec, ...fields, history: [...(rec.history || []), push] }); sv.deliver(id); }; return () => n; };
+        const rcpt = (key) => ({ by: 'T', at: 5, ids: [A], note: '', key });
+        // (e) pending receipt, the server then ACCEPTS it
+        sv9 = await start({ bare: true }); let sends = plainSend(sv9);
+        let f = await reopen({ ...sv9.docs.get(RC.id), receipt: rcpt('k26-e') });
+        const e0 = store.records.get(RC.id);
+        eq('File 26 N25: reopened with a receipt still on its way → shown as NOT confirmed (pending), watched until the server answers', [!!e0.receipt, !!e0._pending, f.watches.length], [true, true, 1]);
+        const e1 = await tryErrA(() => confirmReceipt(RC.id, { by: 'T', ids: [A], note: '', key: 'k26-e' }));
+        eq('File 26 N25: confirming again while it waits → refused "still waiting", nothing sent, scans stay on the phone', [/still waiting to reach the server/.test(e1 || ''), sends()], [true, 0]);
+        sv9.docs.set(RC.id, { ...sv9.docs.get(RC.id), receipt: rcpt('k26-e') });
+        f.watches[0].next(fdoc(RC.id, sv9.docs.get(RC.id), false));
+        eq('File 26 N25: the server accepts it → receipt confirmed (no longer pending), watch stopped', [!!store.records.get(RC.id).receipt, !!store.records.get(RC.id)._pending, f.watches[0].stopped], [true, false, true]);
+        eq('File 26 N25: the same count confirmed again after that → success, nothing sent twice', [await tryErrA(() => confirmReceipt(RC.id, { by: 'T', ids: [A], note: '', key: 'k26-e' })), sends()], [null, 0]);
+        // (f) pending receipt, the server REFUSES it (Firestore rolls the phone back to the server's copy)
+        sv9 = await start({ bare: true }); sends = plainSend(sv9);
+        f = await reopen({ ...sv9.docs.get(RC.id), receipt: rcpt('k26-f') });
+        f.watches[0].next(fdoc(RC.id, sv9.docs.get(RC.id), false));
+        eq('File 26 N25: the server refuses the pending receipt → no receipt shown, not pending, watch stopped', [!!store.records.get(RC.id).receipt, !!store.records.get(RC.id)._pending, f.watches[0].stopped], [false, false, true]);
+        eq('File 26 N25: confirming the kept scans again after the refusal → sent once and confirmed', [await tryErrA(() => confirmReceipt(RC.id, { by: 'T', ids: [A], note: '', key: 'k26-f' })), sends(), !!sv9.docs.get(RC.id).receipt], [null, 1, true]);
+        // (g) pending undo, the server ACCEPTS it
+        sv9 = await start(); sends = plainSend(sv9);
+        await confirmReceipt(RC.id, { by: 'T', ids: [A], note: '', key: 'k26-g' }); const g0 = sends();
+        f = await reopen({ ...sv9.docs.get(RC.id), receipt: null });
+        const g1 = await tryErrA(() => clearReceipt(RC.id));
+        eq('File 26 N25: reopened with an undo still on its way → pending, undo again refused "still waiting", nothing sent', [!!store.records.get(RC.id)._pending, /still waiting to reach the server/.test(g1 || ''), sends() - g0], [true, true, 0]);
+        sv9.docs.set(RC.id, { ...sv9.docs.get(RC.id), receipt: null });
+        f.watches[0].next(fdoc(RC.id, sv9.docs.get(RC.id), false));
+        eq('File 26 N25: the server accepts the undo → no receipt, not pending', [!!store.records.get(RC.id).receipt, !!store.records.get(RC.id)._pending], [false, false]);
+        // (h) pending undo, the server REFUSES it
+        sv9 = await start(); sends = plainSend(sv9);
+        await confirmReceipt(RC.id, { by: 'T', ids: [A], note: '', key: 'k26-h' });
+        f = await reopen({ ...sv9.docs.get(RC.id), receipt: null });
+        f.watches[0].next(fdoc(RC.id, sv9.docs.get(RC.id), false));
+        eq('File 26 N25: the server refuses the undo → the receipt is shown again, not pending', [!!store.records.get(RC.id).receipt, !!store.records.get(RC.id)._pending, f.watches[0].stopped], [true, false, true]);
+        // (i) the change listener: "accepted" can arrive as a change of the pending mark only (no data change)
+        sv9 = await start();
+        f = await reopen({ ...sv9.docs.get(RC.id), receipt: rcpt('k26-i') });
+        const q0 = f.queries[0], acked = fdoc(RC.id, { ...sv9.docs.get(RC.id), receipt: rcpt('k26-i') }, false);
+        q0.next({ metadata: { fromCache: false }, docChanges: (o) => (o && o.includeMetadataChanges ? [{ type: 'modified', doc: acked }] : []) });
+        eq('File 26 N25: a "server accepted" that only changes the pending mark also reaches the phone', [!!store.records.get(RC.id).receipt, !!store.records.get(RC.id)._pending], [true, false]);
+        // control: nothing pending in the cache → nothing watched, nothing marked
+        sv9 = await start();
+        const fc = fakeFs([fdoc(RC.id, sv9.docs.get(RC.id), false, true)]); await __testListen(fc, { onStatus() {} })('records', __testReceive, false);
+        eq('File 26 N25 control: a cache with no pending change → no watch, not marked pending', [fc.watches.length, !!store.records.get(RC.id)._pending], [0, false]);
         RECEIPT_WAIT.ms = w9;
       }
 
@@ -1173,7 +1233,7 @@
 
   {
     // ── ChatGPT round 4 counterexamples (synthetic: receipt ABCD1234, 1 Jan 2026, PACK, 200 pcs of X = A + B) ──
-    const RC = { id: 'ABCD1234', type: 'inbound', toWh: 'PACK', supplier: 'S', docNo: 'R4RC', date: '2026-01-01', createdAt: 1, status: 'active', lines: [{ ln: 1, code: 'X', qty: 200, ppc: 100, unit: 'piece', location: 'A0101' }] };
+    const RC = { id: 'ABCD1234', type: 'inbound', toWh: 'PACK', supplier: 'S', docNo: 'R4RC', date: '2026-01-01', createdAt: 1, status: 'active', lines: [{ ln: 1, code: 'X', qty: 200, ppc: 100, unit: 'piece', location: 'A0101' }], receipt: { by: 'T', at: 1, ids: ['ABCD1234-1-1', 'ABCD1234-1-2'] } };
     const A = 'ABCD1234-1-1', B = 'ABCD1234-1-2';
     const sc = (cid, qty, extra = {}) => ({ cid, code: 'X', unit: 'piece', qty, full: 100, from: 'ABCD1234', ...extra });
     const T = (id, extra) => ({ id, docNo: id, type: 'transfer', date: '2026-01-02', createdAt: 2, status: 'active', lines: [], ...extra });
@@ -1249,6 +1309,91 @@
     eq('Connected again → the same record saves', [create(newSh), store.records.has('R4SHN001')], [null, true]);
     store.mode = 'local'; store.sync = { ...store.sync, online: false, synced: false };
     eq('Practice / demo mode (no shared database) needs no connection', create({ ...newSh, id: 'R4SHN002', docNo: 'R4SHN002', scans: [sc(B, 5)] }), null);
+
+    // Availability (9 Dec 2026 default): only cartons the warehouse has counted on their receipt may move.
+    // 10 cartons expected, 9 counted → those 9 can be transferred / shipped, the 10th stays pending.
+    store.mode = 'cloud'; store.sync = { ...store.sync, online: true, synced: true };
+    const N9 = 'N9RC0001', n9 = (k) => `${N9}-1-${k}`, ids9 = [1, 2, 3, 4, 5, 6, 7, 8, 9].map(n9);
+    const rc9 = { id: N9, docNo: 'PS-NINE', type: 'inbound', toWh: 'PACK', supplier: 'S', date: '2026-01-01', createdAt: 1, status: 'active', lines: [{ ln: 1, code: 'Y', qty: 1000, ppc: 100, unit: 'piece', location: 'A0101' }], receipt: { by: 'T', at: 2, ids: ids9, key: 'r9' } };
+    const s9 = (k) => ({ cid: n9(k), code: 'Y', unit: 'piece', qty: 100, full: 100, from: N9 });
+    const tr9 = (id, ks, extra = {}) => ({ id, docNo: id, type: 'transfer', fromWh: 'PACK', toWh: 'PRINT', date: '2026-01-03', status: 'active', lines: [], scans: ks.map(s9), ...extra });
+    const sh9 = (id, ks, extra = {}) => ({ id, docNo: id, type: 'shipment', customer: 'C', fromWh: 'PACK', date: '2026-01-04', status: 'active', lines: [], scans: ks.map(s9), ...extra });
+    const st9 = (recs) => currentStock(recs);
+    const hold9 = (recs, k) => receiptHold(st9(recs).find((c) => c.cid === n9(k)), (id) => recs.find((r) => r.id === id));
+    eq('9 of 10: cartons 1–9 counted → free to move; carton 10 → pending ("not counted on the receipt")', [hold9([rc9], 1), hold9([rc9], 9), (hold9([rc9], 10) || {}).why], [null, null, 'notCounted']);
+    eq('9 of 10: stock split → 9 available, 1 pending', [splitAvailable(st9([rc9]), [rc9]).ok.length, splitAvailable(st9([rc9]), [rc9]).held.map((c) => c.cid)], [9, [n9(10)]]);
+    const none9 = { ...rc9, receipt: undefined };
+    eq('Receipt not confirmed at all → all 10 pending ("awaiting")', [splitAvailable(st9([none9]), [none9]).held.length, (hold9([none9], 1) || {}).why], [10, 'awaiting']);
+    // Transfer first
+    load(rc9);
+    eq('9 of 10 · transfer: the nine counted cartons → saved', create(tr9('TR9OK001', [1, 2, 3, 4, 5, 6, 7, 8, 9])), null);
+    load(rc9);
+    const e9t = create(tr9('TR9BAD01', [10]));
+    eq('9 of 10 · transfer: the tenth carton → refused, says it was not counted, nothing stored or sent', [/cannot move yet: not counted on the receipt of PS-NINE/.test(e9t || ''), store.records.has('TR9BAD01'), sent.length], [true, false, 0]);
+    load(rc9);
+    eq('9 of 10 · transfer: nine + the tenth in one record → refused as a whole', [!!create(tr9('TR9MIX01', [1, 10])), store.records.has('TR9MIX01')], [true, false]);
+    // Then shipment
+    load(rc9);
+    eq('9 of 10 · shipment: the nine counted cartons → saved', create(sh9('SH9OK001', [1, 2, 3, 4, 5, 6, 7, 8, 9])), null);
+    load(rc9);
+    eq('9 of 10 · shipment: the tenth carton → refused', /cannot move yet: not counted on the receipt of PS-NINE/.test(create(sh9('SH9BAD01', [10])) || ''), true);
+    // A recount on the same receipt finds the tenth → it may move
+    load({ ...rc9, receipt: { ...rc9.receipt, ids: [...ids9, n9(10)], key: 'r9b' } });
+    eq('9 of 10: after a recount finds the tenth carton → it ships', create(sh9('SH9REC01', [10])), null);
+    // In transit: moved to PRINT, but PRINT has not confirmed the transfer's receipt yet
+    const trIn = tr9('TR9INT01', [1]);
+    load(rc9, trIn);
+    const e9i = create({ ...sh9('SH9INT01', [1]), fromWh: 'PRINT' });
+    eq('In transit: carton moved to PRINT, transfer not confirmed there → shipping it from PRINT refused ("not received yet")', /not received yet: TR9INT01 is waiting/.test(e9i || ''), true);
+    load(rc9, { ...trIn, receipt: { by: 'T', at: 5, ids: [n9(1)], key: 't1' } });
+    eq('In transit control: PRINT counted it on the transfer → it ships from PRINT', create({ ...sh9('SH9INT02', [1]), fromWh: 'PRINT' }), null);
+    // This phone's own receipt not yet accepted by the server does not count
+    load({ ...rc9, receipt: { ...rc9.receipt, ids: [...ids9, n9(10)] }, _pending: true });
+    eq('A receipt still waiting for the server → its cartons do not move yet', /still waiting for the server/.test(create(sh9('SH9PEN01', [10])) || ''), true);
+    // Labelled existing stock (opening) and old records are not blocked
+    const op9 = { ...rc9, id: 'N9OP0001', docNo: 'OPEN-9', opening: true, receipt: undefined };
+    load(op9);
+    eq('Opening stock (labelled on its shelf) → free to move without a receipt', create({ ...sh9('SH9OPN01', []), scans: [{ ...s9(1), cid: 'N9OP0001-1-1', from: 'N9OP0001' }] }), null);
+    const old9 = sh9('SH9OLD01', [10]);
+    load(rc9, old9);
+    eq('Old shipment that took carton 10 before this rule: a note-only edit is still allowed', tryErr(() => saveRecord({ ...old9, remark: 'checked' }, 'edited', { base: structuredClone(old9), check: (c) => saveChecks(c) })), null);
+    // Pick list: plans only the nine, and says the tenth is pending
+    const pk9 = sh9('SH9PCK01', [], { pick: [{ code: 'Y', qty: 1000 }] });
+    const sp9 = splitAvailable(st9([rc9]), [rc9]);
+    const plan9 = pickPlan(pk9, sp9.ok, sp9.held);
+    eq('Pick list: 1,000 asked → plans the 9 counted cartons (900), short 100, of which 100 pending receipt', [plan9.rows.reduce((n, r) => n + r.cartons, 0), plan9.rows.reduce((n, r) => n + r.qty, 0), plan9.short.map((x) => [x.onHand, x.missing, x.waiting])], [9, 900, [[900, 100, 100]]]);
+    // Which cartons are missing (Ms Ly, 10 Dec 2026: the warehouse must know it when receiving, not at ship-out).
+    const mc9 = missingCartons(rc9);
+    eq('Missing cartons: 9 of 10 counted → carton 10 of 10, item Y, 100 pieces', [mc9.cartons.map((c) => [c.n, c.of, c.code, c.qty, c.unit]), mc9.items.map((g) => [g.code, g.cartons, g.qty, g.nos])], [[[10, 10, 'Y', 100, 'piece']], [['Y', 1, 100, '10']]]);
+    eq('Missing cartons: all counted → none', missingCartons({ ...rc9, receipt: { ...rc9.receipt, ids: [...ids9, n9(10)] } }).cartons.length, 0);
+    eq('Missing cartons: receipt window (scanned so far 1, 2, 4, 5, 6) → numbers "3, 7–10", 500 pieces', (({ items }) => items.map((g) => [g.cartons, g.qty, g.nos]))(missingCartons(rc9, [1, 2, 4, 5, 6].map(n9))), [[5, 500, '3, 7–10']]);
+    eq('Missing cartons: two in a row → "9, 10"', missingCartons(rc9, [1, 2, 3, 4, 5, 6, 7, 8].map(n9)).items[0].nos, '9, 10');
+    const mcOdd = missingCartons({ ...rc9, extRef: 'PO-77', lines: [{ ln: 1, code: 'Y', qty: 950, ppc: 100, unit: 'piece' }, { ln: 2, code: 'Z', qty: 20, ppc: 10, unit: 'kg' }] }, ids9);
+    eq('Missing cartons: odd last carton (50), a second item in kg, PO from the receipt', [mcOdd.cartons.map((c) => [c.n, c.code, c.qty, c.po]), mcOdd.items.map((g) => [g.code, g.unit, g.cartons, g.qty, g.nos])], [[[10, 'Y', 50, 'PO-77'], [11, 'Z', 10, 'PO-77'], [12, 'Z', 10, 'PO-77']], [['Y', 'piece', 1, 50, '10'], ['Z', 'kg', 2, 20, '11, 12']]]);
+    const trM = { ...tr9('TR9MIS01', [1, 2, 3]), receipt: { by: 'T', at: 9, ids: [n9(1)] } };
+    eq('Missing cartons on a transfer: scanned cartons named by their ID', missingCartons(trM).items.map((g) => [g.cartons, g.qty, g.nos]), [[2, 200, `${n9(2)}, ${n9(3)}`]]);
+    // Confirmed but disputed (ChatGPT reply to file 30): carton 2 was counted on the receipt, but an old shipment
+    // from PRINT scanned it while it is in PACK → unresolved stock problem (red banner). It must not be suggested
+    // for picking anywhere (phone, printed pick list, Excel pick list all use pickListData / the same split), and
+    // Save still refuses it.
+    const bad9 = { ...sh9('SH9DSP01', [2]), fromWh: 'PRINT', createdAt: 3 };
+    load(rc9, bad9);
+    eq('Disputed: carton 2 is counted on its receipt (no receipt hold) but has a stock problem', [hold9([rc9, bad9], 2), !!disputed(n9(2))], [null, true]);
+    const spD = splitAvailable(st9([rc9, bad9]), [rc9, bad9], { problems: conflicts() });
+    eq('Disputed: stock split → 8 available, carton 2 under "disputed", carton 10 still pending receipt', [spD.ok.length, spD.disputed.map((c) => c.cid), spD.held.map((c) => c.cid)], [8, [n9(2)], [n9(10)]]);
+    eq('Disputed: the split works out the problems itself when none are given (same answer)', splitAvailable(st9([rc9, bad9]), [rc9, bad9]).disputed.map((c) => c.cid), [n9(2)]);
+    const pkD = sh9('SH9DSP02', [], { pick: [{ code: 'Y', qty: 1000 }] });
+    load(rc9, bad9, pkD);
+    const PR = await import('../src/print.js');
+    const planD = PR.pickListData(store.records.get('SH9DSP02'));
+    const plannedD = planD.rows.flatMap((r) => r.cids);
+    eq('Disputed: pick list (phone / print / Excel) does not suggest carton 2; plans the other 8 (800)', [plannedD.includes(n9(2)), plannedD.length, planD.rows.reduce((n, r) => n + r.qty, 0)], [false, 8, 800]);
+    eq('Disputed: short row says why → available 800, short 200: 100 pending receipt + 100 Stock dispute', planD.short.map((x) => [x.onHand, x.missing, x.waiting, x.dispute]), [[800, 200, 100, 100]]);
+    eq('Disputed: control — once the problem record is voided, carton 2 is suggested again (900)', (() => { load(rc9, { ...bad9, status: 'void' }, pkD); const p = PR.pickListData(store.records.get('SH9DSP02')); return [p.rows.flatMap((r) => r.cids).includes(n9(2)), p.rows.reduce((n, r) => n + r.qty, 0)]; })(), [true, 900]);
+    load(rc9, bad9);
+    const eD = create(sh9('SH9DSP03', [2]));
+    eq('Disputed: Save still refuses carton 2 and names it "Stock dispute"; nothing stored', [/Stock dispute on SH9DSP01/.test(eD || ''), store.records.has('SH9DSP03')], [true, false]);
+
     store.records = keep; store.settings = keepSet; store.sync = keepSync; store.mode = keepMode; __testBackend(null);
   }
 

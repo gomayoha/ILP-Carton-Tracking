@@ -2,9 +2,9 @@
 
 import { html, useState, useEffect, useRef } from '../../vendor/preact-htm.js';
 import { tr } from '../i18n.js';
-import { useStore, getRecord, newRecord, saveRecord, saveChecks, docNoTaken, nextDocNo, findCarton, cartonLocation, toast, state, PRACTICE, newOpKey, opResult, savedMatches, unsavedText, disputed as disputedCarton } from '../store.js';
+import { useStore, getRecord, newRecord, saveRecord, saveChecks, docNoTaken, nextDocNo, findCarton, cartonLocation, toast, state, PRACTICE, newOpKey, opResult, savedMatches, unsavedText, disputed as disputedCarton, conflicts } from '../store.js';
 import { Icon, Btn, Field, Input, NumInput, Select, ItemPicker, WhSelect, PageHead, Modal, Chip } from '../components.js';
-import { UNITS, FSC, perCartonNotation, handNotation, split, notation, totals, validate, typeName, scanGroups, repackBalance, unitLabel, recordCartons, pickFromLines, pickProgress, pickSuggest, currentStock, locLabel, closestCode, shelfCount, qtyText, openingSort, openingChecks, shelvesAlreadyStocked, OPENING_SUPPLIER, scanDecision, returnRoom, historyProblems, pickPlan } from '../model.js';
+import { UNITS, FSC, perCartonNotation, handNotation, split, notation, totals, validate, typeName, scanGroups, repackBalance, unitLabel, recordCartons, pickFromLines, pickProgress, pickSuggest, currentStock, locLabel, closestCode, shelfCount, qtyText, openingSort, openingChecks, shelvesAlreadyStocked, OPENING_SUPPLIER, scanDecision, returnRoom, historyProblems, pickPlan, receiptHold, holdText, splitAvailable } from '../model.js';
 import { num, round, fmtNum, fmtDec, newId, today, clean, go, normLoc } from '../util.js';
 import { parseScan } from '../qr.js';
 import { Scanner, feedback } from './scanner.js';
@@ -154,7 +154,10 @@ function ScanModal({ recRef, setRec, onClose }) {
     // A carton with an unresolved stock problem (red banner) does not go out until the office has resolved it
     // (ChatGPT round 6, N17): its real quantity is not known.
     const disputed = !cur.count && cur.type !== 'putaway' && !cur.ret && disputedCarton(c.id, cur.id);
-    if (disputed) { feedback(false); add(`${c.code} · ${p.cartonId} — ${tr(`NOT taken: this carton has an unresolved stock problem (${disputed.rec.docNo}). Ask the office to resolve it first.`, `KHÔNG nhận: thùng này có lỗi tồn kho chưa xử lý (${disputed.rec.docNo}). Nhờ văn phòng xử lý trước.`)}`, 'bad'); return; }
+    if (disputed) { feedback(false); add(`${c.code} · ${p.cartonId} — ${tr(`NOT taken: Stock dispute (${disputed.rec.docNo}). Ask the office to resolve it first.`, `KHÔNG nhận: Lỗi tồn kho (${disputed.rec.docNo}). Nhờ văn phòng xử lý trước.`)}`, 'bad'); return; }
+    // Only cartons the warehouse has confirmed (counted on their receipt) may move (default rule, 9 Dec 2026).
+    const held = now && !cur.count && !cur.ret && (cur.type === 'shipment' || cur.type === 'transfer') && !(cur.scans || []).some((x) => x.cid === c.id) && receiptHold(now, (id) => state.records.get(id));
+    if (held) { feedback(false); add(`${c.code} · ${p.cartonId} — ${tr('NOT taken: ', 'KHÔNG nhận: ')}${holdText(held)}`, 'bad'); return; }
     const d = scanDecision(cur, c, now, { gone: !now, room: rr ? rr.room : undefined });
     const tag = `${c.code} · ${p.cartonId}`;
     if (!d.add) {
@@ -164,7 +167,12 @@ function ScanModal({ recRef, setRec, onClose }) {
         noShelf: tr('NOT taken: scan the shelf label first', 'KHÔNG nhận: quét nhãn kệ trước'),
         notInStock: tr('NOT taken: not in stock (never received, or its record was voided)', 'KHÔNG nhận: không có trong tồn kho (chưa nhận, hoặc chứng từ đã hủy)'),
         gone: loc?.used ? tr(`NOT taken: given to Production (${loc.used.req || ''})`, `KHÔNG nhận: đã giao cho sản xuất (${loc.used.req || ''})`) : tr(`NOT taken: already shipped${loc?.rec ? ' in ' + loc.rec.docNo : ''}`, `KHÔNG nhận: đã xuất${loc?.rec ? ' trong ' + loc.rec.docNo : ''}`),
-        otherWh: tr(`NOT taken: the system has it in ${d.wh}, not ${cur.type === 'putaway' ? cur.toWh : cur.fromWh}. Record a transfer first.`, `KHÔNG nhận: hệ thống ghi ở kho ${d.wh}, không phải ${cur.type === 'putaway' ? cur.toWh : cur.fromWh}. Hãy lập phiếu chuyển kho trước.`),
+        // On a transfer / shipment the usual cause is the "From" box (first-time walk, 9 Dec 2026): say what to change.
+        otherWh: cur.type === 'putaway' || cur.count
+          ? tr(`NOT taken: the system has it in ${d.wh}, not ${cur.toWh}. Record a transfer first.`, `KHÔNG nhận: hệ thống ghi ở kho ${d.wh}, không phải ${cur.toWh}. Hãy lập phiếu chuyển kho trước.`)
+          : (cur.scans || []).length
+          ? tr(`NOT taken: this carton is in ${d.wh}, but this record takes from ${cur.fromWh}. Cartons from ${d.wh} need their own record.`, `KHÔNG nhận: thùng này ở kho ${d.wh}, nhưng phiếu này lấy từ kho ${cur.fromWh}. Thùng của kho ${d.wh} cần phiếu riêng.`)
+          : tr(`NOT taken: this carton is in ${d.wh}, but "From" says ${cur.fromWh}. Tap Done, set "From" to ${d.wh}, then scan again.`, `KHÔNG nhận: thùng này ở kho ${d.wh}, nhưng ô "Từ" là ${cur.fromWh}. Bấm Xong, chọn "Từ" = ${d.wh}, rồi quét lại.`),
         notOnList: tr('NOT taken: this item is not on the pick list', 'KHÔNG nhận: mã này không có trong danh sách lấy hàng'),
         enough: tr('NOT taken: enough of this item is picked already', 'KHÔNG nhận: mã này đã lấy đủ'),
         notIssued: tr(`NOT taken: nothing from this unit was given to Production under ${clean(cur.reqNo)}. Check the GR number.`, `KHÔNG nhận: đơn vị này không được giao cho sản xuất theo ${clean(cur.reqNo)}. Kiểm tra lại số GR.`),
@@ -193,6 +201,9 @@ function ScanModal({ recRef, setRec, onClose }) {
       add(`${tag} — ${now && now.wh !== cur.toWh ? tr(`extra: the system has it in ${now.wh} (not moved; needs a transfer)`, `thừa: hệ thống ghi ở kho ${now.wh} (không chuyển; cần phiếu chuyển kho)`) : !now ? tr('extra: not in stock (shipped or voided)', 'thừa: không có trong tồn kho') : where ? tr(`extra: the system had it on ${where}, now moved here`, `thừa: hệ thống ghi ở kệ ${where}, nay chuyển về đây`) : tr('extra: it had no shelf yet, now on this shelf', 'thừa: chưa có kệ, nay ghi vào kệ này')}`, 'warn');
       return;
     }
+    // Put on a shelf, but not counted on its receipt: say so, so the recount is not forgotten (9 Dec 2026 rule).
+    const h2 = now && cur.type === 'putaway' && receiptHold(now, (id) => state.records.get(id));
+    if (h2) { add(`${tag} · ${fmtDec(inside)} — ${tr('added to the shelf, but it cannot be picked yet: ', 'đã xếp kệ, nhưng chưa được lấy hàng: ')}${holdText(h2)}`, 'warn'); return; }
     add(`${tag} · ${fmtDec(inside)} — ${tr('added', 'đã thêm')}`, 'good');
   };
 
@@ -396,13 +407,17 @@ function PickList({ rec, setRec }) {
   };
   const pp = pickProgress(rec);
   // The same plan as the printed pick list and its Excel (pickPlan, stock without this record, review N4).
-  const stock = (rec.pick || []).length ? currentStock([...state.records.values()].filter((r) => r.id !== rec.id)) : [];
+  // Only cartons that may move are planned; those pending receipt or with a stock dispute are named beside the
+  // available quantity (9 Dec 2026 rule; disputed cartons: ChatGPT reply to file 30).
+  const split_ = (rec.pick || []).length ? splitAvailable(currentStock([...state.records.values()].filter((r) => r.id !== rec.id)), state.records.values(), { problems: conflicts(), exceptId: rec.id }) : { ok: [], held: [], disputed: [] };
+  const stock = split_.ok;
   const scannedIds = new Set((rec.scans || []).map((x) => x.cid));
-  const plan = (rec.pick || []).length ? pickPlan(rec, stock) : { rows: [], short: [] };
+  const plan = (rec.pick || []).length ? pickPlan(rec, stock, split_.held, split_.disputed) : { rows: [], short: [] };
   const planFor = (code) => {
     const from = plan.rows.filter((g) => g.code === code);
     const onHand = round(stock.filter((c) => c.code === code && (!rec.fromWh || c.wh === rec.fromWh) && !scannedIds.has(c.cid)).reduce((a, c) => a + num(c.qty), 0), 3);
-    return { from, onHand, enough: !plan.short.some((x) => x.code === code) };
+    const sum = (list) => round(list.filter((c) => c.code === code && (!rec.fromWh || c.wh === rec.fromWh) && !scannedIds.has(c.cid)).reduce((a, c) => a + num(c.qty), 0), 3);
+    return { from, onHand, waiting: sum(split_.held), dispute: sum(split_.disputed), enough: !plan.short.some((x) => x.code === code) };
   };
   const stLabel = { todo: tr('To pick', 'Chưa lấy'), part: tr('Short', 'Thiếu'), done: tr('Done', 'Đủ'), over: tr('Too many', 'Thừa') };
   const stKind = { todo: 'idle', part: 'warn', done: 'good', over: 'bad' };
@@ -411,9 +426,9 @@ function PickList({ rec, setRec }) {
       ${(rec.pick || []).length > 0 && html`<span>${pp.cartons ? `${pp.gotCartons} / ${pp.cartons} ${tr('cartons', 'thùng')} · ` : ''}${fmtNum(pp.gotQty)} / ${fmtNum(pp.qty)}</span>`}</div>
     ${!(rec.pick || []).length && html`<p class="muted small">${tr('Optional: upload the delivery packing list (Excel). Then scan the cartons: the screen checks each item and count against it.', 'Tùy chọn: tải packing list giao hàng (Excel). Sau đó quét thùng: màn hình kiểm tra từng mã và số lượng theo danh sách.')}</p>`}
     ${(rec.pick || []).length > 0 && html`<div class="table-wrap"><table class="data">
-      <thead><tr><th>${tr('Item', 'Mã hàng')}</th><th>${tr('Customer ref', 'Mã KH')}</th><th class="r">${tr('Asked', 'Yêu cầu')}</th><th class="r">${tr('In stock', 'Tồn kho')}</th><th>${tr('Pick from (FIFO: oldest first)', 'Lấy tại (FIFO: hàng cũ trước)')}</th><th class="r">${tr('Scanned', 'Đã quét')}</th><th class="r">${tr('Cartons', 'Thùng')}</th><th>${tr('Status', 'Trạng thái')}</th></tr></thead>
+      <thead><tr><th>${tr('Item', 'Mã hàng')}</th><th>${tr('Customer ref', 'Mã KH')}</th><th class="r">${tr('Asked', 'Yêu cầu')}</th><th class="r">${tr('Available', 'Sẵn có')}</th><th>${tr('Pick from (FIFO: oldest first)', 'Lấy tại (FIFO: hàng cũ trước)')}</th><th class="r">${tr('Scanned', 'Đã quét')}</th><th class="r">${tr('Cartons', 'Thùng')}</th><th>${tr('Status', 'Trạng thái')}</th></tr></thead>
       <tbody>${pp.rows.map((r) => { const sg = planFor(r.code); return html`<tr><td class="mono">${r.code}</td><td>${r.ref}</td><td class="r">${fmtNum(r.qty)}</td>
-        <td class=${'r ' + (sg.enough ? '' : 'bad-text b')}>${fmtNum(sg.onHand)}</td>
+        <td class=${'r ' + (sg.enough ? '' : 'bad-text b')}>${fmtNum(sg.onHand)}${sg.waiting ? html`<br /><small class="muted">+ ${fmtNum(sg.waiting)} ${tr('pending receipt', 'chờ xác nhận nhận')}</small>` : ''}${sg.dispute ? html`<br /><small class="bad-text">+ ${fmtNum(sg.dispute)} ${tr('Stock dispute', 'Lỗi tồn kho')}</small>` : ''}</td>
         <td class="small">${sg.from.length ? sg.from.map((g) => `${g.loc ? locLabel(g.loc) : tr('no location', 'chưa có vị trí')} · ${g.cartons} ${tr('ctn', 'thùng')}`).join(' → ') : html`<span class="muted">${tr('none in stock', 'không có tồn')}</span>`}</td>
         <td class="r b">${fmtNum(r.gotQty)}</td><td class="r">${r.gotCartons}${r.cartons ? ` / ${r.cartons}` : ''}</td><td><${Chip} kind=${stKind[r.status]}>${stLabel[r.status]}</${Chip}></td></tr>`; })}
         ${pp.extra.map((r) => html`<tr><td class="mono">${r.code}</td><td></td><td class="r">0</td><td></td><td></td><td class="r b">${fmtNum(r.gotQty)}</td><td class="r">${r.gotCartons}</td><td><${Chip} kind="bad">${tr('Not on list', 'Không có trong DS')}</${Chip}></td></tr>`)}</tbody>
@@ -463,7 +478,7 @@ export function RecordForm({ type: typeProp, editId, copyFrom }) {
     const realType = isCount ? 'putaway' : isOpening ? 'inbound' : raw ? 'transfer' : typeProp;
     try {
       const d = JSON.parse(localStorage.getItem(draftKey(typeProp)) || 'null');
-      if (d && d.type === realType && !!d.count === isCount && !!d.opening === isOpening && !!d.issue === (raw === 'issue') && !!d.ret === (raw === 'return') && ((d.lines || []).length || (d.scans || []).length)) { setTimeout(() => setRestored(true)); return { ...d, docNo: docNoTaken(realType, d.docNo) ? nextDocNo(realType) : d.docNo }; }
+      if (d && d.type === realType && !!d.count === isCount && !!d.opening === isOpening && !!d.issue === (raw === 'issue') && !!d.ret === (raw === 'return') && ((d.lines || []).length || (d.scans || []).length || (d.pick || []).length || d.customer || d.note)) { setTimeout(() => setRestored(true)); return { ...d, docNo: docNoTaken(realType, d.docNo) ? nextDocNo(realType) : d.docNo }; }
     } catch {}
     const r = newRecord(realType);
     if (isCount) r.count = true;

@@ -382,11 +382,11 @@ export async function downloadPickList(rec, plan, whName) {
     ['Customer', [rec.customer, rec.shipTo].filter(Boolean).join(' — '), '', 'Pick from', whName || rec.fromWh || ''],
     ['Request file', rec.pickFile || '', '', 'ETD', [...new Set((rec.pick || []).map((p) => p.etd).filter(Boolean))].map(fmtDate).join(', ')],
     [],
-    ['#', 'Shelf', 'Internal code', 'Customer ref', 'Description', 'PO', 'Stock-in date (FIFO)', 'In stock', 'Cartons', 'Quantity', 'Open carton: take pcs', 'Picked (✓)', 'Note'],
+    ['#', 'Shelf', 'Internal code', 'Customer ref', 'Description', 'PO', 'Stock-in date (FIFO)', 'Available', 'Cartons', 'Quantity', 'Open carton: take pcs', 'Picked (✓)', 'Note'],
   ];
   const body = plan.rows.map((r, i) => [i + 1, r.loc ? locLabel(r.loc) : 'no location', r.code, r.ref || '', r.desc || '', r.po || '', r.inDate ? fmtDate(r.inDate) : '', r.onHand, r.cartons, r.qty, r.open || '', '', '']);
   const tot = [['', '', '', '', 'TOTAL', '', '', '', plan.rows.reduce((a, r) => a + r.cartons, 0), plan.rows.reduce((a, r) => a + num(r.qty), 0), '', '', '']];
-  const shortPart = plan.short.length ? [[], ['NOT ENOUGH STOCK'], ['Internal code', 'Customer ref', 'Description', 'Still to pick', 'In stock', 'Short'], ...plan.short.map((r) => [r.code, r.ref || '', r.desc || '', r.need, r.onHand, r.missing])] : [];
+  const shortPart = plan.short.length ? [[], ['NOT ENOUGH STOCK'], ['Internal code', 'Customer ref', 'Description', 'Still to pick', 'Available', 'Short', 'Pending receipt (not available)', 'Stock dispute (not available)'], ...plan.short.map((r) => [r.code, r.ref || '', r.desc || '', r.need, r.onHand, r.missing, r.waiting || '', r.dispute || ''])] : [];
   const ws = X.utils.aoa_to_sheet([...head, ...body, ...tot, ...shortPart]);
   ws['!cols'] = [5, 11, 17, 14, 28, 14, 11, 9, 8, 10, 12, 10, 18].map((w) => ({ wch: w }));
   const wb = X.utils.book_new();
